@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import TemplatePdfViewer from "@/components/template-pdf-viewer";
 import { Button } from "@/components/ui/button";
+import { LoaderCircle } from "lucide-react";
 import {
   templateJson,
   templateRequest,
@@ -18,7 +19,9 @@ export default function ReadOnlyReport({
 }) {
   const [source, setSource] = useState<Uint8Array | null>(null),
     [title, setTitle] = useState("Saved report"),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    [downloadError, setDownloadError] = useState(""),
+    [downloading, setDownloading] = useState("");
   const base = `/api/templates/${templateId}/drafts/${draftId}`;
   useEffect(() => {
     let active = true;
@@ -40,18 +43,24 @@ export default function ReadOnlyReport({
     };
   }, [base]);
   const download = async (format: string) => {
+    setDownloading(format);
+    setDownloadError("");
     try {
       const response = await templateRequest(
         `${base}/download?format=${format}`,
       );
+      const blob = await response.blob();
       downloadBlob(
-        await response.blob(),
+        blob,
         response.headers
           .get("Content-Disposition")
-          ?.match(/filename="([^"]+)"/)?.[1] || `${title}.pdf`,
+          ?.match(/filename="([^"]+)"/)?.[1] ||
+          `${title}.${blob.type.includes("wordprocessingml") ? "docx" : "pdf"}`,
       );
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Download failed");
+      setDownloadError(cause instanceof Error ? cause.message : "Download failed");
+    } finally {
+      setDownloading("");
     }
   };
   return (
@@ -61,22 +70,24 @@ export default function ReadOnlyReport({
         <h1>{title}</h1>
         <p>Read-only · Viewer access</p>
         <div className="template-toolbar">
-          {["pdf", "docx", "original"].map((format) => (
+          {[["pdf", "PDF"], ["docx", "Word"], ["original", "original format"]].map(([format, name]) => (
             <Button
               key={format}
               variant="outline"
+              disabled={Boolean(downloading)}
               onClick={() => void download(format)}
             >
-              Download {format.toUpperCase()}
+              {downloading === format && <LoaderCircle size={16} className="spin" />}
+              Download {name}
             </Button>
           ))}
         </div>
-        {error && (
+        {(error || downloadError) && (
           <p role="alert" className="catalog-error">
-            {error}
+            {error || downloadError}
           </p>
         )}
-        <TemplatePdfViewer source={source} />
+        {!error && <TemplatePdfViewer source={source} />}
       </section>
     </main>
   );

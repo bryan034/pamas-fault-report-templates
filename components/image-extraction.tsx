@@ -11,6 +11,7 @@ export function ExtractionItems({
   items,
   values = {},
   onRemove,
+  canRemove,
   fields,
   onAssign,
   onNavigate,
@@ -18,6 +19,7 @@ export function ExtractionItems({
   items: Extraction[];
   values?: Record<string, string>;
   onRemove?: (id: string) => void;
+  canRemove?: (item: Extraction) => boolean;
   fields?: TemplateField[];
   onAssign?: (id: string, target: string) => void;
   onNavigate?: (item: Extraction) => void;
@@ -55,11 +57,18 @@ export function ExtractionItems({
               item.name
             )}
           </strong>
-          <span>{values[item.id] || "Extracts from each uploaded photo"}</span>
+          <span>
+            {values[item.id] ||
+              (values[item.id] === ""
+                ? "No text read from this photo"
+                : "Extracts from each uploaded photo")}
+          </span>
           <small>
             {item.target_field
               ? `Linked to ${fields?.find((field) => field.id === item.target_field)?.label || item.target_field}`
-              : "Drag onto a field, or use its Extracted item setting"}
+              : onAssign
+                ? "Drag onto a field, or choose a destination below"
+                : "Drag onto a field, or use its Extracted item setting"}
           </small>
           {onAssign && (
             <select
@@ -79,7 +88,7 @@ export function ExtractionItems({
                 ))}
             </select>
           )}
-          {onRemove && (
+          {onRemove && (canRemove?.(item) ?? true) && (
             <Button
               size="icon"
               variant="ghost"
@@ -221,7 +230,7 @@ export default function ImageExtraction({
       <div
         className="extraction-image"
         onPointerDown={(event) => {
-          if (busy || region) return;
+          if (busy || event.button !== 0) return;
           event.currentTarget.setPointerCapture(event.pointerId);
           const begin = point(event);
           start.current = {
@@ -276,6 +285,11 @@ export default function ImageExtraction({
             maxLength={80}
             placeholder="e.g. Fault temperature"
             onChange={(event) => setName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              if (!busy) void read();
+            }}
           />
         </label>
         <Button

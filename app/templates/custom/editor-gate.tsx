@@ -20,9 +20,12 @@ export default function EditorGate({
     return <TemplateEngineGate templateId={templateId} draftId={draftId}><ReadOnlyReport templateId={templateId} draftId={draftId} /></TemplateEngineGate>;
   if (!access.canEdit)
     return (
-      <p role="alert" className="list-state">
-        {access.error || "Editor access is required to create a report."}
-      </p>
+      <div className="list-state">
+        <p role="alert">
+          {access.error || "Editor access is required to create a report."}
+        </p>
+        <a href={`/templates/custom/${templateId}`}>← Saved reports</a>
+      </div>
     );
   return <TemplateEngineGate templateId={templateId} draftId={draftId}><Editor templateId={templateId} draftId={draftId} /></TemplateEngineGate>;
 }

@@ -59,6 +59,10 @@ import { calculationProblems } from "@/lib/template-calculations";
 import { useEditHistory } from "@/lib/use-edit-history";
 import { createId } from "@/lib/create-id";
 
+type Snapshot = { report: TemplateReport; images: Record<string, File> };
+const matches = (snapshot: Snapshot | null, report: TemplateReport, images: Record<string, File>) =>
+  snapshot?.report === report && snapshot.images === images;
+
 export default function TemplateEditor({
   templateId,
   draftId,
@@ -110,13 +114,18 @@ export default function TemplateEditor({
     [activeDraft, setActiveDraft] = useState(draftId);
   const [loading, setLoading] = useState(!sandbox),
     [loadError, setLoadError] = useState(""),
-    [notice, setNotice] = useState<string | { message: string; fields: string[] }>("");
+    [notice, setNotice] = useState<string | { message: string; fields?: string[]; error?: boolean }>("");
+  const showError = (message: string) => setNotice({ message, error: true });
   const [preview, setPreview] = useState<FieldLayers | null>(null),
     [previewError, setPreviewError] = useState(""),
     [previewBusy, setPreviewBusy] = useState(false);
   const [saving, setSaving] = useState(false),
-    [downloading, setDownloading] = useState(false),
+    [manualSaving, setManualSaving] = useState(false),
+    [downloading, setDownloading] = useState<"" | "pdf" | "docx">(""),
     [imageBusy, setImageBusy] = useState("");
+  const [saved, setSaved] = useState<Snapshot | null>(null),
+    [heldReset, setHeldReset] = useState<Snapshot | null>(null),
+    [saveState, setSaveState] = useState<"" | "saved" | "failed">("");
   const [resetOpen, setResetOpen] = useState(false);
   const [cropImage, setCropImage] = useState<{
     fieldId: string;
@@ -136,6 +145,8 @@ export default function TemplateEditor({
   const valueEdits = useRef<Record<string, number>>({});
   const [titleRequired, setTitleRequired] = useState(false);
   const titleInput = useRef<HTMLInputElement>(null);
+  const saveButton = useRef<HTMLButtonElement>(null);
+  const resetButton = useRef<HTMLButtonElement>(null);
   const workspace = useRef<HTMLDivElement>(null);
   const pendingTextSelection = useRef<{ id: string; position: number } | null>(null);
   useLayoutEffect(() => {
@@ -158,7 +169,7 @@ export default function TemplateEditor({
 
   useEffect(() => {
     if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(""), 3000);
+    const timer = window.setTimeout(() => setNotice(""), typeof notice !== "string" && notice.error ? 8000 : 3000);
     return () => window.clearTimeout(timer);
   }, [notice]);
   useEffect(() => {
@@ -170,7 +181,8 @@ export default function TemplateEditor({
           templateJson<TemplateDetail>(
             draftId ? `${base}?draft_id=${draftId}` : base,
           ),
-          templateJson<{ drafts: CustomDraftSummary[] }>(`${base}/drafts`),
+          templateJson<{ drafts: CustomDraftSummary[] }>(`${base}/drafts`)
+            .catch(() => ({ drafts: [] as CustomDraftSummary[] })),
         ]);
         if (cancelled) return;
         if (t.archived && !draftId)
@@ -202,13 +214,17 @@ export default function TemplateEditor({
             }),
           );
           if (cancelled) return;
-          resetHistory({ report: { ...emptyReport(), ...draft.form }, images: files, configuration: reportConfiguration({ ...emptyReport(), ...draft.form }) });
+          const report = { ...emptyReport(), ...draft.form };
+          resetHistory({ report, images: files, configuration: reportConfiguration(report) });
+          setSaved({ report, images: files });
           configurationBaseline.current = JSON.stringify(
-            reportConfiguration({ ...emptyReport(), ...draft.form }),
+            reportConfiguration(report),
           );
           setActiveDraft(draft.id);
         } else {
-          resetHistory({ report: emptyReport(t.definition), images: {}, configuration: reportConfiguration(emptyReport(t.definition)) });
+          const report = emptyReport(t.definition), images = {};
+          resetHistory({ report, images, configuration: reportConfiguration(report) });
+          setSaved({ report, images });
         }
         if (!cancelled) setLoading(false);
       } catch (cause) {
@@ -314,8 +330,12 @@ export default function TemplateEditor({
           setPreview(data);
           if (data.layout && Object.keys(data.layout).length) {
             setReport(current => {
-              const layout = { ...current.layout, ...data.layout };
-              return JSON.stringify(layout) === JSON.stringify(current.layout) ? current : { ...current, layout };
+              // The server echoes every box; merging unchanged ones would autosave an untouched report.
+              const moved = Object.entries(data.layout!).filter(([id, box]) => {
+                const shown = current.layout[id] || template.definition.fields.find(field => field.id === id);
+                return !shown || (["page", "x", "y", "width", "height"] as const).some(key => shown[key] !== box[key]);
+              });
+              return moved.length ? { ...current, layout: { ...current.layout, ...Object.fromEntries(moved) } } : current;
             }, false);
           }
           setPreviewBusy(false);
@@ -502,14 +522,16 @@ export default function TemplateEditor({
       readings_confirmed: { ...current.readings_confirmed, [fieldId]: false },
     }));
     setOcrNotes((current) => ({ ...current, [fieldId]: notes.join("\n") }));
-    setNotice("Image values extracted. Review and confirm before downloading.");
+    setNotice([...Object.values(updates), ...Object.values(raw)].some((value) => value !== "")
+      ? "Image values extracted. Review them before downloading."
+      : "No values could be read from this photo. Enter them manually or try a clearer photo.");
   };
   const runBxOcr = async (fieldId: string) => {
     const file = images[fieldId];
     if (!template || !file || imageBusy) return;
     const targets = nearbyBxFields(template.definition, fieldId, report.layout);
     if (!Object.keys(targets.fields).length) {
-      setNotice("No unambiguous BX1, BX2 or BX3 fields beside this image on the same page. Label and position the BX fields, then try again.");
+      showError("No unambiguous BX1, BX2 or BX3 fields beside this image on the same page. Label and position the BX fields, then try again.");
       return;
     }
     const version = (imageVersions.current[fieldId] || 0) + 1;
@@ -535,10 +557,13 @@ export default function TemplateEditor({
           notes.push(`${label}: ${reading} → ${target.label}`);
         }
       }
-      setReport(current => ({...current, values: {...current.values,
-        ...Object.fromEntries(Object.entries(updates).filter(([id]) =>
-          (valueEdits.current[id] || 0) === (targetEdits[id] || 0)))},
-        readings_confirmed: {...current.readings_confirmed, [fieldId]: false}}));
+      setReport(current => {
+        const fresh = Object.entries(updates).filter(([id, value]) =>
+          current.values[id] !== value && (valueEdits.current[id] || 0) === (targetEdits[id] || 0));
+        if (!fresh.length && current.readings_confirmed[fieldId] === false) return current;
+        return {...current, values: {...current.values, ...Object.fromEntries(fresh)},
+          readings_confirmed: {...current.readings_confirmed, [fieldId]: false}};
+      });
       bxMode.current[fieldId] = true;
       setOcrNotes(current => ({...current, [fieldId]: notes.join("\n")}));
       setNotice(Object.keys(updates).length
@@ -546,7 +571,7 @@ export default function TemplateEditor({
         : "No BX values could be filled safely. Existing values were kept; check the image and field labels.");
     } catch (cause) {
       if (imageVersions.current[fieldId] === version)
-        setNotice(cause instanceof Error ? cause.message : "Could not read BX values. Try a clearer photo.");
+        showError(cause instanceof Error ? cause.message : "Could not read BX values. Try a clearer photo.");
     } finally {
       setImageBusy("");
     }
@@ -556,7 +581,7 @@ export default function TemplateEditor({
     if (!item) return;
     const value = extractedValue(report.extraction_values[id] || "", field);
     if (value === null) {
-      setNotice(
+      showError(
         "The extracted text does not match this field type. Retake the crop or enter it manually.",
       );
       return;
@@ -584,10 +609,18 @@ export default function TemplateEditor({
     }));
   };
   const attach = async (fieldId: string, file: File) => {
-    if (imageBusy) return;
+    if (imageBusy) {
+      showError("Another photo is still being processed. Add this one when it finishes.");
+      return;
+    }
+    if (file.type && !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      showError("Choose a PNG, JPEG or WebP image.");
+      return;
+    }
     const version = (imageVersions.current[fieldId] || 0) + 1;
     imageVersions.current[fieldId] = version;
     setImageBusy(fieldId);
+    let added = false;
     try {
       const prepared = await prepareImage(file);
       if (imageVersions.current[fieldId] !== version) return;
@@ -608,10 +641,15 @@ export default function TemplateEditor({
           },
         };
       }, false);
+      added = true;
       await runOcr(fieldId, prepared, version);
     } catch (cause) {
-      setNotice(
-        cause instanceof Error ? cause.message : "Could not process image",
+      showError(
+        added
+          ? "Photo added, but its values could not be read. Enter them manually or use Read image again."
+          : cause instanceof DOMException
+            ? "That image could not be opened. Choose another PNG, JPEG or WebP file."
+            : cause instanceof Error ? cause.message : "Could not process image",
       );
     } finally {
       setImageBusy("");
@@ -650,32 +688,29 @@ export default function TemplateEditor({
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  const saveLock = useRef(false);
-  const failedSave = useRef<{ report: TemplateReport; images: Record<string, File> } | null>(null);
-  const lastSaved = useRef<{ report: TemplateReport; images: Record<string, File> } | null>(null);
-  const [autoSaveStatus, setAutoSaveStatus] = useState("");
-  const save = async (publishConfiguration = false, automatic = false) => {
-    if (saveLock.current) return;
-    if (!automatic && !report.title.trim()) {
-      setNotice({ message: "Enter a report title to save. Still blank:", fields: missing });
-      return;
-    }
-    setConfigurationDialog(false);
-    saveLock.current = true;
-    setSaving(true);
-    setAutoSaveStatus("Saving…");
+  const draftRef = useRef(draftId);
+  const savesInFlight = useRef<Promise<boolean> | null>(null);
+  const failedSave = useRef<Snapshot | null>(null);
+  const leaving = useRef(false);
+  const unsaved = !sandbox && saved !== null && !matches(saved, report, images) && !matches(heldReset, report, images);
+  const persist = async (publishConfiguration: boolean, automatic: boolean) => {
+    setSaveState("");
     try {
+      const existing = draftRef.current;
       const draft = await templateJson<CustomDraftDetail>(
-        activeDraft ? `${base}/drafts/${activeDraft}` : `${base}/drafts`,
+        existing ? `${base}/drafts/${existing}` : `${base}/drafts`,
         {
-          method: activeDraft ? "PUT" : "POST",
+          method: existing ? "PUT" : "POST",
           body: reportPayload({ ...report, title: report.title.trim() || "Untitled report" }, images, template?.revision_id),
         },
       );
-      lastSaved.current = { report, images };
-      setAutoSaveStatus("All changes saved");
+      failedSave.current = null;
+      draftRef.current = draft.id;
+      setSaved({ report, images });
+      setHeldReset(current => matches(current, report, images) ? null : current);
+      setSaveState("saved");
       setActiveDraft(draft.id);
-      if (!activeDraft && mounted.current)
+      if (!existing && mounted.current)
         window.history.replaceState(
           null,
           "",
@@ -709,48 +744,81 @@ export default function TemplateEditor({
           );
           defaultsRevision.current = result.revision_id;
         } catch (cause) {
-          setNotice(
+          showError(
             "Draft saved, but future defaults were not updated: " +
               (cause instanceof Error ? cause.message : "Please try again."),
           );
-          return;
+          return true;
         }
       }
-      if (!automatic) configurationBaseline.current = JSON.stringify(
-        history.value.configuration,
-      );
-      if (!automatic) setNotice(
-        missing.length
-          ? { message: "Draft saved. Still blank:", fields: missing }
-          : "Draft saved. All required fields are filled.",
-      );
+      if (!automatic) {
+        configurationBaseline.current = JSON.stringify(history.value.configuration);
+        setNotice(
+          missing.length
+            ? { message: "Draft saved. Still blank:", fields: missing }
+            : "Draft saved. All required fields are filled.",
+        );
+      }
+      return true;
     } catch (cause) {
+      const alreadyFailing = failedSave.current !== null;
       failedSave.current = { report, images };
-      setAutoSaveStatus("Not saved — use Save to retry");
-      setNotice(
-        cause instanceof Error ? cause.message : "Could not save draft",
-      );
-    } finally {
-      saveLock.current = false;
+      setSaveState("failed");
+      if (!automatic || !alreadyFailing)
+        showError(cause instanceof Error ? cause.message : "Could not save draft");
+      return false;
+    }
+  };
+  const save = async (publishConfiguration = false, automatic = false) => {
+    setConfigurationDialog(false);
+    if (!automatic) setManualSaving(true);
+    setSaving(true);
+    // Queue behind an in-flight save so a click during autosave is not dropped
+    // and a new report is never created twice.
+    const previous = savesInFlight.current;
+    const run = (async () => {
+      await previous;
+      return persist(publishConfiguration, automatic);
+    })();
+    savesInFlight.current = run;
+    const succeeded = await run;
+    if (savesInFlight.current === run) {
+      savesInFlight.current = null;
       setSaving(false);
     }
+    if (!automatic) setManualSaving(false);
+    return succeeded;
   };
 
   useEffect(() => {
-    if (sandbox || loading || !template || loadError) return;
-    if (!lastSaved.current) {
-      lastSaved.current = { report, images };
-      return;
-    }
-    if (lastSaved.current.report === report && lastSaved.current.images === images) return;
-    if (saving || (failedSave.current?.report === report && failedSave.current.images === images)) return;
+    if (!unsaved || loading || !template || loadError || saving) return;
+    if (matches(failedSave.current, report, images)) return;
     const timer = window.setTimeout(() => void save(false, true), 600);
     return () => window.clearTimeout(timer);
     // Save the current snapshot after edits settle; in-flight saves finish first.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [report, images, loading, template, saving, sandbox, loadError]);
-  const download = async (format: "pdf" | "docx" | "original" = "pdf") => {
-    setDownloading(true);
+  }, [report, images, loading, template, saving, unsaved, loadError]);
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      if (leaving.current) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsaved]);
+  const saveStatus = saving
+    ? "Saving…"
+    : saveState === "failed" && unsaved
+      ? "Not saved — use Save draft to retry"
+      : matches(heldReset, report, images) && activeDraft
+        ? "Reset not saved — the saved draft is unchanged"
+        : saveState === "saved"
+          ? unsaved ? "Unsaved changes" : "All changes saved"
+          : "";
+  const download = async (format: "pdf" | "docx") => {
+    setDownloading(format);
     try {
       const response = await templateRequest(`${base}/generate?format=${format}`, {
         method: "POST",
@@ -760,29 +828,33 @@ export default function TemplateEditor({
         response.headers
           .get("Content-Disposition")
           ?.match(/filename="([^"]+)"/)?.[1] ||
-        `${report.title.trim() || "Report"}.${format === "original" ? template?.source_format || "pdf" : format}`;
+        `${report.title.trim() || "Report"}.${format}`;
       downloadBlob(await response.blob(), filename);
     } catch (cause) {
-      setNotice(
+      showError(
         cause instanceof Error ? cause.message : "Could not download report",
       );
     } finally {
-      setDownloading(false);
+      setDownloading("");
     }
   };
   const reset = () => {
     for (const key of Object.keys(images))
       imageVersions.current[key] = (imageVersions.current[key] || 0) + 1;
-    setHistory({ report: emptyReport(template?.definition), images: {}, configuration: reportConfiguration(emptyReport(template?.definition)) });
+    const next = { report: emptyReport(template?.definition), images: {} };
+    setHistory({ ...next, configuration: reportConfiguration(next.report) });
+    setHeldReset(next);
     setOcrNotes({});
     setResetOpen(false);
     setNotice(
-      "Report fields reset. The saved draft is unchanged until you save.",
+      "Report fields reset. The saved draft is unchanged until you save or edit again.",
     );
   };
 
   const stepHistory = (redo = false) => {
-    if (loading || saving || imageBusy || cropImage || dragging) return;
+    if (loading || imageBusy || cropImage || dragging) return;
+    if (!(redo ? history.canRedo : history.canUndo)) return;
+    setHeldReset(null);
     for (const field of template?.definition.fields || []) {
       imageVersions.current[field.id] = (imageVersions.current[field.id] || 0) + 1;
       valueEdits.current[field.id] = (valueEdits.current[field.id] || 0) + 1;
@@ -796,7 +868,8 @@ export default function TemplateEditor({
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing) return;
       const key = event.key.toLowerCase();
       if (key !== "z" && key !== "y") return;
-      if (loading || saving || imageBusy || cropImage || dragging) return;
+      if (cropImage || configurationDialog || resetOpen || titleRequired) return;
+      // Swallow the shortcut even while busy: native input undo would desync the report.
       event.preventDefault();
       stepHistory(key === "y" || event.shiftKey);
     };
@@ -814,6 +887,9 @@ export default function TemplateEditor({
           <p className="catalog-error" role="alert">
             {loadError}
           </p>
+          <Button variant="outline" onClick={() => window.location.reload()}>
+            Try again
+          </Button>
         </section>
       </main>
     );
@@ -834,14 +910,22 @@ export default function TemplateEditor({
           href={
             sandbox ? "#continue-editing" : `/templates/custom/${templateId}`
           }
-          onClick={
-            sandbox
-              ? (event) => {
-                  event.preventDefault();
-                  sandbox.onContinue();
-                }
-              : undefined
-          }
+          onClick={(event) => {
+            if (sandbox) {
+              event.preventDefault();
+              sandbox.onContinue();
+              return;
+            }
+            if (!unsaved || matches(failedSave.current, report, images)) return;
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            const destination = event.currentTarget.href;
+            void save(false, true).then((succeeded) => {
+              if (!succeeded) return;
+              leaving.current = true;
+              window.location.assign(destination);
+            });
+          }}
           aria-label={
             sandbox ? "Continue editing template" : "Back to draft library"
           }
@@ -859,10 +943,10 @@ export default function TemplateEditor({
           </p>
         </div>
         <div className="topbar-actions">
-          <Button data-report-history variant="outline" disabled={!history.canUndo || loading || saving || !!imageBusy || !!cropImage || dragging} onClick={() => stepHistory()} title="Undo (Ctrl/Cmd+Z)">
+          <Button data-report-history variant="outline" disabled={!history.canUndo || loading || !!imageBusy || !!cropImage || dragging} onClick={() => stepHistory()} title="Undo (Ctrl/Cmd+Z)">
             <Undo2 size={16} /> Undo
           </Button>
-          <Button data-report-history variant="outline" disabled={!history.canRedo || loading || saving || !!imageBusy || !!cropImage || dragging} onClick={() => stepHistory(true)} title="Redo (Ctrl/Cmd+Shift+Z or Ctrl+Y)">
+          <Button data-report-history variant="outline" disabled={!history.canRedo || loading || !!imageBusy || !!cropImage || dragging} onClick={() => stepHistory(true)} title="Redo (Ctrl/Cmd+Shift+Z or Ctrl+Y)">
             <Redo2 size={16} /> Redo
           </Button>
           {sandbox ? (
@@ -877,6 +961,7 @@ export default function TemplateEditor({
           ) : (
             <>
               <Button
+                ref={resetButton}
                 variant="outline"
                 onClick={() => setResetOpen(true)}
                 disabled={Boolean(imageBusy)}
@@ -884,6 +969,7 @@ export default function TemplateEditor({
                 <RotateCcw size={16} /> Reset
               </Button>
               <Button
+                ref={saveButton}
                 variant={report.title.trim() ? "default" : "outline"}
                 className={!report.title.trim() ? "save-title-missing" : ""}
                 onClick={() => {
@@ -898,30 +984,30 @@ export default function TemplateEditor({
                     setConfigurationDialog(true);
                   else void save();
                 }}
-                disabled={saving || Boolean(imageBusy)}
+                disabled={manualSaving || Boolean(imageBusy)}
               >
-                {saving && <LoaderCircle className="spin" />}Save draft
+                {manualSaving && <LoaderCircle className="spin" />}Save draft
               </Button>
               <Button
                 className={missing.length ? "download-incomplete" : ""}
-                onClick={() => void download()}
-                disabled={downloading || Boolean(imageBusy)}
+                onClick={() => void download("pdf")}
+                disabled={Boolean(downloading) || Boolean(imageBusy)}
                 title={
                   missing.length
                     ? `${missing.length} required fields or reviews outstanding; partial PDFs are allowed`
                     : "Download completed PDF"
                 }
               >
-                <Download size={16} /> Download PDF
+                {downloading === "pdf" ? <LoaderCircle size={16} className="spin" /> : <Download size={16} />} Download PDF
               </Button>
               <Button
                 variant="outline"
                 className={missing.length ? "download-incomplete" : ""}
                 onClick={() => void download("docx")}
-                disabled={downloading || Boolean(imageBusy)}
+                disabled={Boolean(downloading) || Boolean(imageBusy)}
                 title="Fixed-layout Word export with editable report values"
               >
-                <Download size={16} /> Download Word
+                {downloading === "docx" ? <LoaderCircle size={16} className="spin" /> : <Download size={16} />} Download Word
               </Button>
             </>
           )}{" "}
@@ -985,7 +1071,7 @@ export default function TemplateEditor({
                       selectedField === field.id || undefined
                     }
                   >
-                    <h2>{field.label}</h2>
+                    <h2 id={`image-heading-${field.id}`}>{field.label}</h2>
                     <div
                       className={`template-image-drop${blank && field.required ? " is-empty" : ""}`}
                       onDragOver={(event) => event.preventDefault()}
@@ -1008,13 +1094,14 @@ export default function TemplateEditor({
                             ? "Reads your named image crops"
                             : "Upload a photo, then extract BX values from anywhere in it"}
                       </p>
-                      <label className="template-file-label">
+                      <label className="template-file-label focus-within:ring-2 focus-within:ring-ring">
                         <UploadCloud size={16} />{" "}
                         {images[field.id]
                           ? "Replace image"
                           : "Choose or drop image"}
                         <input
                           type="file"
+                          aria-describedby={`image-heading-${field.id}`}
                           accept="image/png,image/jpeg,image/webp"
                           disabled={Boolean(imageBusy)}
                           onChange={(event) => {
@@ -1028,6 +1115,7 @@ export default function TemplateEditor({
                         <Button
                           variant="ghost"
                           size="sm"
+                          aria-describedby={`image-heading-${field.id}`}
                           onClick={() => removeImage(field.id)}
                         >
                           <Trash2 size={14} /> Remove
@@ -1037,6 +1125,7 @@ export default function TemplateEditor({
                     {images[field.id] && (
                       <Button
                         size="sm"
+                        aria-describedby={`image-heading-${field.id}`}
                         disabled={Boolean(imageBusy)}
                         onClick={() => void runBxOcr(field.id)}
                       >
@@ -1047,6 +1136,7 @@ export default function TemplateEditor({
                       <Button
                         size="sm"
                         variant="outline"
+                        aria-describedby={`image-heading-${field.id}`}
                         disabled={Boolean(imageBusy)}
                         onClick={() =>
                           setCropImage({
@@ -1064,6 +1154,18 @@ export default function TemplateEditor({
                       )}
                       values={report.extraction_values}
                       fields={template.definition.fields}
+                      canRemove={(item) => !template.definition.extractions.some((original) => original.id === item.id)}
+                      onRemove={(id) =>
+                        setReport((current) => {
+                          const extraction_values = { ...current.extraction_values };
+                          delete extraction_values[id];
+                          return {
+                            ...current,
+                            extractions: current.extractions.filter((other) => other.id !== id),
+                            extraction_values,
+                          };
+                        })
+                      }
                       onAssign={(id, target) => {
                         const destination = template.definition.fields.find(
                           (item) => item.id === target,
@@ -1109,10 +1211,10 @@ export default function TemplateEditor({
                             try {
                               await runOcr(field.id, images[field.id], version);
                             } catch (cause) {
-                              setNotice(
+                              showError(
                                 cause instanceof Error
                                   ? cause.message
-                                  : "OCR failed",
+                                  : "Could not read this image. Enter the values manually.",
                               );
                             } finally {
                               setImageBusy("");
@@ -1131,6 +1233,7 @@ export default function TemplateEditor({
                   <label
                     key={field.id}
                     data-sidebar-field={field.id}
+                    onFocus={() => setSelectedField(field.id)}
                     onKeyDown={(event) => fieldKeyDown(event, field.id, field)}
                     data-preview-active={
                       selectedField === field.id || undefined
@@ -1237,7 +1340,7 @@ export default function TemplateEditor({
           )}
         </aside>
         <section className="template-preview-pane">
-          {!sandbox && <p aria-live="polite" data-autosave-status>{autoSaveStatus}</p>}
+          {!sandbox && <p aria-live="polite" data-autosave-status>{saveStatus}</p>}
           <ReportPreview
             definition={template.definition}
             report={report}
@@ -1249,6 +1352,10 @@ export default function TemplateEditor({
             layers={preview}
             busy={previewBusy}
             error={previewError}
+            onRetry={() => {
+              assets.current = null;
+              setPreviewRetry((value) => value + 1);
+            }}
             onDragState={(active) => {
               if (dragHistory.current.active !== active)
                 dragHistory.current = { active, recorded: false };
@@ -1278,13 +1385,20 @@ export default function TemplateEditor({
           {typeof notice === "string" ? notice : (
             <>
               <p>{notice.message}</p>
-              <div className="missing-field-cards" role="list" aria-label="Blank fields">
-                {notice.fields.map((label, index) => (
-                  <div className="missing-field-card" role="listitem" key={`${index}-${label}`}>
-                    {label}
-                  </div>
-                ))}
-              </div>
+              {!!notice.fields?.length && (
+                <div className="missing-field-cards" role="list" aria-label="Blank fields">
+                  {notice.fields.map((label, index) => (
+                    <div className="missing-field-card" role="listitem" key={`${index}-${label}`}>
+                      {label}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {notice.error && (
+                <Button className="mt-3" size="sm" variant="outline" onClick={() => setNotice("")}>
+                  Dismiss
+                </Button>
+              )}
             </>
           )}
         </div>
@@ -1293,7 +1407,13 @@ export default function TemplateEditor({
         open={configurationDialog}
         onOpenChange={setConfigurationDialog}
       >
-        <AlertDialogContent className="report-configuration-dialog">
+        <AlertDialogContent
+          className="report-configuration-dialog"
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            saveButton.current?.focus();
+          }}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>
               Use this configuration for future reports?
@@ -1309,25 +1429,30 @@ export default function TemplateEditor({
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <Button
               variant="outline"
-              disabled={saving}
+              disabled={manualSaving}
               onClick={() => void save(false)}
             >
               Save draft only
             </Button>
-            <Button disabled={saving} onClick={() => void save(true)}>
+            <Button disabled={manualSaving} onClick={() => void save(true)}>
               Save draft and future configuration
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
       <AlertDialog open={resetOpen} onOpenChange={setResetOpen}>
-        <AlertDialogContent>
+        <AlertDialogContent
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            resetButton.current?.focus();
+          }}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>Reset report?</AlertDialogTitle>
             <AlertDialogDescription>
               This clears the current fields, photos, annotations, and layout
               changes. You can undo this reset. Your saved draft changes
-              only when you save again.
+              only when you save or edit again.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1362,7 +1487,9 @@ export default function TemplateEditor({
             }));
             setCropImage(null);
             setNotice(
-              "Drag the extracted item onto a field to fill its value.",
+              text
+                ? "Drag the extracted item onto a field to fill its value."
+                : "No text was read in that area. Remove the item and select it again, or type the value.",
             );
           }}
         />

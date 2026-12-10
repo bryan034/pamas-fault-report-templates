@@ -1,5 +1,5 @@
 "use client";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { reportFontFamily } from "@/lib/report-text";
 
 /** Fit sidebar entry to its visible width; line breaks remain explicit. */
@@ -9,6 +9,9 @@ export default function ReportTextInput({ label, value, multiline, font, fontSiz
   onChange: (value: string) => void;
 }) {
   const ref = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  // Swapping back to an input while typing would drop focus when the last line break is deleted.
+  const [focusedLines, setFocusedLines] = useState(false);
+  const asTextarea = multiline && (focusedLines || value.includes("\n"));
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
@@ -28,15 +31,16 @@ export default function ReportTextInput({ label, value, multiline, font, fontSiz
     const observer = new ResizeObserver(fit);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [value, font, fontSize]);
+  }, [value, font, fontSize, asTextarea]);
   const common = {
     "aria-label": label, "aria-invalid": invalid, value, maxLength: 20000,
     className: "report-text-input",
     style: { textAlign: alignment, fontFamily: reportFontFamily[font], fontWeight: font.includes("Bold") ? 700 : 400 },
     onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => onChange(event.target.value),
   };
-  return multiline && value.includes("\n") ? (
-    <textarea {...common} ref={node => { ref.current = node; }} rows={value.split("\n").length} wrap="off" />
+  return asTextarea ? (
+    <textarea {...common} ref={node => { ref.current = node; }} rows={value.split("\n").length} wrap="off"
+      onFocus={() => setFocusedLines(true)} onBlur={() => setFocusedLines(false)} />
   ) : (
     <input {...common} ref={node => { ref.current = node; }} type="text" list={list} />
   );
