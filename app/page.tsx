@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { FileText, Pencil, Plus, Trash2, RotateCcw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { useApplicationAccess } from "@/components/application-access";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -42,7 +41,6 @@ function TemplateCard({
   onDelete: () => void;
   onRename: (title: string) => Promise<void>;
 }) {
-  const { canEdit } = useApplicationAccess();
   const [editing, setEditing] = useState(false),
     [title, setTitle] = useState(card.title),
     [saving, setSaving] = useState(false),
@@ -120,7 +118,7 @@ function TemplateCard({
           ) : (
             <>
               <h3>{card.title}</h3>
-              {canEdit && <Button
+              <Button
                 ref={renameButton}
                 size="icon"
                 variant="ghost"
@@ -132,10 +130,10 @@ function TemplateCard({
                 }}
               >
                 <Pencil size={16} />
-              </Button>}
+              </Button>
             </>
           )}
-          {canEdit && !card.archived && !editing && (
+          {!card.archived && !editing && (
             <Button
               size="icon"
               variant="ghost"
@@ -158,12 +156,12 @@ function TemplateCard({
               {card.archived ? "View saved reports" : "Open template"}
             </a>
           </Button>
-          {canEdit && !card.archived && (
+          {!card.archived && (
             <Button asChild size="sm" variant="outline">
               <a href={`/templates/custom/${card.id}/edit`}>Edit template</a>
             </Button>
           )}
-          {canEdit && card.archived && (
+          {card.archived && (
             <>
               <Button
                 size="sm"
@@ -196,7 +194,6 @@ function TemplateCard({
 }
 
 export default function Home() {
-  const { canEdit } = useApplicationAccess();
   const [cards, setCards] = useState<Card[]>([]),
     [showArchived, setShowArchived] = useState(false);
   const [pending, setPending] = useState<Card | null>(null),
@@ -316,12 +313,12 @@ export default function Home() {
           <h1>PAMAS</h1>
           <p>Choose a template to create or continue a report.</p>
         </div>
-        {canEdit && <Button asChild>
+        <Button asChild>
           <a href="/templates/new">
             <Plus size={17} />
             Create new template
           </a>
-        </Button>}
+        </Button>
       </header>
       <section className="catalog-content">
         <div className="catalog-intro">
@@ -383,11 +380,9 @@ export default function Home() {
               <p>
                 {showArchived
                   ? "Templates you archive appear here, with their saved reports."
-                  : canEdit
-                    ? "Upload a PDF or Word form to start creating reports."
-                    : "An editor needs to create a template before reports appear here."}
+                  : "Upload a PDF or Word form to start creating reports."}
               </p>
-              {canEdit && !showArchived && (
+              {!showArchived && (
                 <Button asChild>
                   <a href="/templates/new">Create your first template</a>
                 </Button>
@@ -414,7 +409,7 @@ export default function Home() {
                 <>
                   Permanently delete “{pending.title}” and ALL of its past
                   reports (including Recently Deleted), uploaded images, and template versions? This action
-                  cannot be undone in the application. Make a database backup
+                  cannot be undone in the application. Make a backup
                   first if you want to keep previous records. Other templates
                   are not affected.
                 </>

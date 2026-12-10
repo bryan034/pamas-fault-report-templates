@@ -6,10 +6,7 @@ export function loadPdf(source: string | Uint8Array) {
   const promise = import("pdfjs-dist").then(({ getDocument, GlobalWorkerOptions }) => {
     if (destruction) throw new DOMException("PDF loading cancelled", "AbortError");
     GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
-    // PDF.js fetches background URLs across local UI/API ports with session cookies.
-    task = getDocument(
-      typeof source === "string" ? { url: source, withCredentials: true } : { data: source },
-    );
+    task = getDocument(typeof source === "string" ? { url: source } : { data: source });
     return task.promise;
   });
 

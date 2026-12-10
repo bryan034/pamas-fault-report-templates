@@ -132,10 +132,10 @@ export const emptyReport = (definition?: Definition): TemplateReport => ({
 });
 
 export function templateApiBase(): string {
-  // An explicitly empty value selects same-origin /api routes on Cloudflare.
+  // An explicitly empty value selects same-origin /api routes, as in the desktop build.
   const configured = process.env.NEXT_PUBLIC_TEMPLATE_API_BASE_URL;
   if (configured !== undefined) return configured.replace(/\/$/, "");
-  // Cloudflare Tunnel and cloud deployments use one HTTPS origin for UI/API.
+  // HTTPS deployments use one origin for UI and API.
   if (window.location.protocol === "https:") return window.location.origin;
   return (
     `${window.location.protocol}//${window.location.hostname}:8001`
@@ -156,25 +156,21 @@ const wakeRetryDelays = [1500, 3000];
 
 function fallbackMessage(status: number): string {
   if (unavailableStatuses.includes(status))
-    return "The service is starting up or temporarily unavailable. Wait a few seconds, then try again.";
+    return "PAMAS is starting up or temporarily unavailable. Wait a few seconds, then try again.";
   if (status === 413)
-    return "The upload is too large for the server. Use smaller files and try again.";
+    return "The upload is too large. Use smaller files and try again.";
   if (status >= 500)
-    return `The service hit a problem (error ${status}). Try again, and contact your administrator if it continues.`;
-  return `Request failed (${status}). Reload the page and try again.`;
+    return `PAMAS hit a problem (error ${status}). Try again, and tell your support contact if it continues.`;
+  return `Request failed (${status}). Try again, or close PAMAS and open it again.`;
 }
 
 async function send(path: string, init?: RequestInit): Promise<Response> {
   try {
-    return await fetch(`${templateApiBase()}${path}`, { ...init, credentials: "include" });
+    return await fetch(`${templateApiBase()}${path}`, init);
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError")
       throw error;
-    throw new Error(
-      window.reportFormatterDesktop
-        ? "The app has stopped responding. Close PAMAS and open it again. Saved work is safe."
-        : "Cannot reach the template service. Check your connection and sign-in, then retry. For local development, check Docker Compose and port 8001.",
-    );
+    throw new Error("Cannot reach PAMAS. Try again. If this continues, close PAMAS and open it again. Saved work is safe.");
   }
 }
 
@@ -183,8 +179,8 @@ export async function templateRequest(
   init?: RequestInit,
 ): Promise<Response> {
   let response = await send(path, init);
-  // A sleeping cloud backend makes the gateway answer in plain text. Errors from
-  // the application itself are JSON and are reported immediately.
+  // A gateway in front of a backend that is still starting answers in plain text.
+  // Errors from the application itself are JSON and are reported immediately.
   if ((init?.method ?? "GET").toUpperCase() === "GET") {
     for (const delay of wakeRetryDelays) {
       if (!unavailableStatuses.includes(response.status) ||
@@ -194,8 +190,6 @@ export async function templateRequest(
     }
   }
   if (!response.ok) {
-    if (response.status === 401)
-      throw new TemplateRequestError("Your sign-in session expired or is missing. Sign in again in a new tab, then retry here to keep unsaved changes.", 401);
     const problem = (await response.json().catch(() => null)) as {
       detail?: string | { msg: string }[];
     } | null;
@@ -222,7 +216,7 @@ export async function templateJson<T>(
     return (await response.json()) as T;
   } catch (error) {
     if (error instanceof SyntaxError)
-      throw new Error("The service sent an unexpected response. Reload the page and try again.");
+      throw new Error("PAMAS sent an unexpected response. Close PAMAS, open it again and retry.");
     throw error;
   }
 }
