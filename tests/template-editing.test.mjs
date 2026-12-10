@@ -8,8 +8,12 @@ import {
   firstEditableField,
   resizeBox,
   tickPath,
+  editorField,
 } from "../lib/template-editing.ts";
-import { calculationProblems } from "../lib/template-calculations.ts";
+import {
+  calculationProblems,
+  templateProblems,
+} from "../lib/template-calculations.ts";
 
 const field = (id, x, y, page = 0) => ({
   id,
@@ -173,4 +177,41 @@ test("moving a field detaches its stationary cover; duplication preserves cover 
   assert.equal(pasted.clear_areas[1].height,.03);
   assert.ok(Math.abs(pasted.clear_areas[1].x-.55)<1e-9);
   assert.ok(Math.abs(pasted.clear_areas[1].y-.4)<1e-9);
+});
+
+test("opening a saved field keeps its alignment and converts retired kinds and boolean defaults", () => {
+  const saved = { ...field("tick", 0.1, 0.1), kind: "checkbox", alignment: "right", default_value: true };
+  assert.deepEqual(editorField(saved), { ...saved, kind: "text", default_value: "✓" });
+  assert.equal(editorField({ ...saved, default_value: false }).default_value, "");
+  assert.equal("default_value" in editorField(field("plain", 0.1, 0.1)), false);
+});
+
+test("template problems name blank labels and non-numeric number defaults", () => {
+  const withFields = (...fields) => templateProblems({ ...definition, fields });
+  const number = field("n1", 0.1, 0.2);
+  for (const value of ["", "-", "12", "-3.5", ".5", "1e3", undefined])
+    assert.deepEqual(withFields({ ...number, default_value: value }), []);
+  for (const value of ["abc", "  ", "0x10", "Infinity", "1e999", "12 A"]) {
+    const [problem] = withFields({ ...number, default_value: value });
+    assert.match(problem.message, /default value must be a number/);
+    assert.deepEqual(problem.fieldIds, ["n1"]);
+  }
+  assert.match(withFields({ ...number, label: "" })[0].message, /Enter a field label/);
+});
+
+test("blank text is not treated as zero in calculations", () => {
+  const total = { ...field("total", 0.1, 0.4), kind: "calculated", calculation: { operation: "sum", fields: ["n1", "n2"] } };
+  const problems = calculationProblems(
+    { ...definition, fields: [...definition.fields, total] },
+    { n1: "  ", n2: "4" },
+  );
+  assert.match(problems[0].message, /finite numbers/);
+});
+
+test("moving a group against a page edge changes nothing, while returning to the start still applies", () => {
+  const atEdge = { ...definition, fields: [field("n1", 0, 0.2), field("n2", 0.4, 0.2)] };
+  const boxes = selectionBoxes(atEdge, [{ kind: "field", id: "n1" }, { kind: "field", id: "n2" }]);
+  assert.equal(moveBoxes(atEdge, boxes, -0.1, 0), atEdge);
+  const moved = moveBoxes(atEdge, boxes, 0.1, 0);
+  assert.deepEqual(moveBoxes(moved, boxes, 0, 0).fields.map((item) => item.x), [0, 0.4]);
 });

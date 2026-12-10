@@ -1,6 +1,12 @@
 "use client";
 // Full navigation avoids the Vinext Link runtime mismatch.
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type PointerEvent,
+} from "react";
 import { ArrowLeft, ImagePlus, Plus, Redo2, Undo2, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -39,6 +45,8 @@ import {
   selectionBoxes,
   moveBoxes,
   firstEditableField,
+  builderKinds,
+  editorField,
   type BoxSelection,
   type CopiedBox,
   type Edge,
@@ -46,7 +54,7 @@ import {
 } from "@/lib/template-editing";
 import { fontSizes } from "@/lib/font-sizes";
 import TemplateEditor from "@/app/templates/custom/template-editor";
-import { calculationProblems } from "@/lib/template-calculations";
+import { templateProblems } from "@/lib/template-calculations";
 import { createId } from "@/lib/create-id";
 
 type DocumentState = { title: string; definition: Definition };
@@ -57,12 +65,12 @@ type Gesture = {
   action: "draw" | "move" | Edge;
   recorded: boolean;
   group?: CopiedBox[];
+  pending?: { x: number; y: number; create: (box: PageBox) => void };
 };
 function openSavedTemplate(id: string) {
   // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- Full navigation avoids this project's Vinext Link runtime mismatch.
   window.location.assign(`/templates/custom/${id}`);
 }
-const kinds: FieldKind[] = ["text", "number", "date", "image", "calculated"];
 const fonts = [
   ["Times-Roman", "Times New Roman"],
   ["Times-Bold", "Times New Roman Bold"],
@@ -103,6 +111,9 @@ export default function TemplateBuilder({
   const [mode, setMode] = useState<"input" | "image" | "cover" | null>(null);
   const [coverOnly, setCoverOnly] = useState(false),
     [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [fileOver, setFileOver] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [saved, setSaved] = useState<TemplateDetail | null>(null),
     [revisionId, setRevisionId] = useState("");
   const [scanned, setScanned] = useState<number[]>([]),
@@ -112,6 +123,7 @@ export default function TemplateBuilder({
       file: File;
     } | null>(null),
     [sampleValues, setSampleValues] = useState<Record<string, string>>({});
+  const [detected, setDetected] = useState<Record<number, string[]>>({});
   const [style, setStyle] = useState({
     font: "Times-Roman",
     font_size: 16,
@@ -124,7 +136,8 @@ export default function TemplateBuilder({
     savedId = useRef<string | null>(null);
   const copied = useRef<CopiedBox[] | null>(null);
   const pasteCount = useRef(0);
-  const issues = definition ? calculationProblems(definition) : [];
+  const typing = useRef("");
+  const issues = definition ? templateProblems(definition) : [];
   const problemIds = new Set(issues.flatMap((issue) => issue.fieldIds));
   const selectedBox =
     selected && definition
@@ -216,6 +229,8 @@ export default function TemplateBuilder({
       cancelled = true;
       window.clearTimeout(timer);
     };
+    // referenceKey covers every extractionField property read here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [original, referenceKey, uploadedSample, boxDragging]);
 
   const jumpToField = (id: string) => {
@@ -275,11 +290,7 @@ export default function TemplateBuilder({
           title: detail.title,
           definition: {
             ...detail.definition,
-            fields: detail.definition.fields.map((item) => ({
-              ...item,
-              kind: kinds.includes(item.kind) ? item.kind : "text",
-              alignment: "center",
-            })),
+            fields: detail.definition.fields.map(editorField),
             extractions: detail.definition.extractions || [],
           },
         });
@@ -291,7 +302,7 @@ export default function TemplateBuilder({
         setSelected(first ? { kind: "field", id: first.id } : null);
       } catch (cause) {
         if (!cancelled)
-          setError(
+          setLoadError(
             cause instanceof Error ? cause.message : "Could not open template",
           );
       } finally {
@@ -312,25 +323,34 @@ export default function TemplateBuilder({
     window.addEventListener("beforeunload", before);
     return () => window.removeEventListener("beforeunload", before);
   }, [dirty]);
-  const change = (update: (value: Definition) => Definition, record = true) => {
-    history.set(
-      (current) =>
-        current
-          ? { ...current, definition: update(current.definition) }
-          : current,
-      record,
-    );
+  // Consecutive keystrokes in one control share a single undo step.
+  const startsUndoStep = (control: string) => {
+    const starts = !control || typing.current !== control;
+    typing.current = control;
+    return starts;
+  };
+  const change = (
+    update: (value: Definition) => Definition,
+    record = true,
+    control = "",
+  ) => {
+    const startsStep = startsUndoStep(control);
+    history.set((current) => {
+      if (!current) return current;
+      const next = update(current.definition);
+      return next === current.definition ? current : { ...current, definition: next };
+    }, record && startsStep);
     setDirty(true);
     setSaved(null);
     setError("");
   };
-  const updateField = (updates: Partial<TemplateField>) =>
+  const updateField = (updates: Partial<TemplateField>, control = "") =>
     change((current) => ({
       ...current,
       fields: current.fields.map((item) =>
         item.id === field?.id ? { ...item, ...updates } : item,
       ),
-    }));
+    }), true, control && `${control}:${field?.id}`);
   const changeType = (kind: FieldKind) => {
     if (!field) return;
     if (kind === "image") setExtractionImage(field.id);
@@ -398,7 +418,7 @@ export default function TemplateBuilder({
       record,
     );
   const remove = () => {
-    if (!selected || busy) return;
+    if (!definition || busy || !selectionBoxes(definition, selections).length) return;
     const fieldIds = new Set(selections.filter(item => item.kind === "field").map(item => item.id));
     const coverIds = new Set(selections.map(item => item.id));
     change((current) => ({
@@ -423,15 +443,192 @@ export default function TemplateBuilder({
   };
   const step = (forward = false) => {
     drag.current = null;
+    typing.current = "";
     setBoxDragging(false);
+    setError("");
     if (forward) history.redo();
     else history.undo();
     setDirty(true);
     setSaved(null);
   };
+  const upload = async (next: File) => {
+    if (busy) return;
+    if (!/\.(pdf|docx)$/i.test(next.name)) {
+      setError(
+        "Upload a PDF or Word .docx file. Save older .doc files as .docx first.",
+      );
+      return;
+    }
+    if (next.size > 20 * 1024 * 1024) {
+      setError("Document exceeds the 20 MB limit.");
+      return;
+    }
+    setBusy(
+      /\.docx$/i.test(next.name)
+        ? "Converting Word document and analyzing fields…"
+        : "Analyzing PDF…",
+    );
+    setError("");
+    try {
+      const data = new FormData();
+      data.append("pdf", next);
+      const result = await templateJson<{
+        definition: Definition;
+        scanned_pages: number[];
+        render_pdf?: string | null;
+      }>("/api/templates/analyze", { method: "POST", body: data });
+      const rendered = result.render_pdf
+        ? Uint8Array.from(atob(result.render_pdf), (char) => char.charCodeAt(0))
+        : new Uint8Array(await next.arrayBuffer());
+      history.reset({
+        title: next.name.replace(/\.(pdf|docx)$/i, "").slice(0, 100),
+        definition: {
+          ...result.definition,
+          fields: result.definition.fields.map((item) =>
+            editorField({ ...item, alignment: "center" })),
+          extractions: result.definition.extractions || [],
+        },
+      });
+      setFile(next);
+      setOriginal(rendered);
+      setCleaned(null);
+      const first = firstEditableField(result.definition.fields);
+      setSelected(first ? { kind: "field", id: first.id } : null);
+      setDirty(true);
+      setScanned(result.scanned_pages);
+      setSampleImages({});
+      setSampleValues({});
+      setDetected({});
+      setRevisionId("");
+      setSaved(null);
+      savedId.current = null;
+      copied.current = null;
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Could not analyze document",
+      );
+    } finally {
+      setBusy("");
+    }
+  };
+  const payload = (retainOriginal = false) => {
+    const data = new FormData();
+    if (retainOriginal) {
+      if (file) data.append("pdf", file);
+    } else if (original) {
+      data.append(
+        "pdf",
+        new Blob([Uint8Array.from(original)], { type: "application/pdf" }),
+        "review.pdf",
+      );
+    }
+    data.append("definition_json", JSON.stringify(definition));
+    return data;
+  };
+  const showFirstProblem = () => {
+    const [first, ...rest] = issues;
+    if (!first) return false;
+    jumpToField(first.fieldIds[0]);
+    setError(rest.length
+      ? `${first.message} (${rest.length} more listed beside the document.)`
+      : first.message);
+    return true;
+  };
+  const previewClean = async () => {
+    if (!definition || busy || showFirstProblem()) return;
+    setBusy("Preparing template preview…");
+    setError("");
+    try {
+      const response = await templateRequest("/api/templates/review", {
+        method: "POST",
+        body: payload(),
+      });
+      cleanAreasRendered.current = JSON.stringify(definition.clear_areas);
+      setCleaned(new Uint8Array(await response.arrayBuffer()));
+      setMode(null);
+      setSelected(null);
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Could not prepare template",
+      );
+    } finally {
+      setBusy("");
+    }
+  };
+  const isCleanPreview = Boolean(cleaned);
+  const cleanAreasKey = JSON.stringify(definition?.clear_areas || []);
+  useEffect(() => {
+    if (!isCleanPreview || !definition || boxDragging || issues.length || cleanAreasRendered.current === cleanAreasKey) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await templateRequest("/api/templates/review", {
+          method: "POST", body: payload(), signal: controller.signal,
+        });
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (!controller.signal.aborted) {
+          cleanAreasRendered.current = JSON.stringify(definition.clear_areas);
+          setCleaned(bytes);
+        }
+      } catch (cause) {
+        if (!controller.signal.aborted)
+          setError(cause instanceof Error ? cause.message : "Could not refresh clean template");
+      }
+    }, 180);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+    // payload captures the same definition and upload inputs listed here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isCleanPreview, definition, original, file, boxDragging, cleanAreasKey]);
+  const save = async () => {
+    if (busy || saved || showFirstProblem()) return;
+    if (!title.trim()) {
+      setError("Enter a template name before saving.");
+      return;
+    }
+    if (!definition?.fields.length) {
+      setError("Add at least one input field or image box before saving.");
+      return;
+    }
+    setSaving(true);
+    setBusy("Saving template revision…");
+    setError("");
+    try {
+      const data = payload(true);
+      data.append("title", title.trim());
+      data.append("reviewed", "true");
+      if (revisionId) data.append("expected_revision_id", revisionId);
+      const result = await templateJson<TemplateDetail>(
+        revisionId
+          ? `/api/templates/${templateId || savedId.current}`
+          : "/api/templates",
+        { method: revisionId ? "PUT" : "POST", body: data },
+      );
+      setRevisionId(result.revision_id);
+      setSaved(result);
+      setDirty(false);
+      savedId.current = result.id;
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Could not save template",
+      );
+    } finally {
+      setSaving(false);
+      setBusy("");
+    }
+  };
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (busy || cropImage || !definition) return;
+      if (cropImage || trial || saved || !definition) return;
+      if (event.key === "Escape" && error) {
+        setError("");
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        void save();
+        return;
+      }
+      if (busy) return;
       const editing = (event.target as HTMLElement)?.closest(
         "input,textarea,select,[contenteditable=true]",
       );
@@ -495,7 +692,10 @@ export default function TemplateBuilder({
         event.preventDefault();
         remove();
       }
-      if (selected && selectedBox && event.key.startsWith("Arrow")) {
+      if (
+        selected && selectedBox && event.key.startsWith("Arrow") &&
+        !event.ctrlKey && !event.metaKey
+      ) {
         event.preventDefault();
         const size = definition.pages[selectedBox.page],
           delta = event.shiftKey ? 10 : 1;
@@ -513,185 +713,26 @@ export default function TemplateBuilder({
               : 0) / size.height;
         if (!event.altKey && selections.length > 1) {
           change(current => moveBoxes(current, selectionBoxes(current, selections), dx, dy));
-        } else updateBox(
-          selected,
-          event.altKey
-            ? resizeBox(selectedBox, "se", dx, dy)
-            : clampBoxPosition(selectedBox, selectedBox.x + dx, selectedBox.y + dy),
-        );
+          return;
+        }
+        const next: Partial<PageBox> = event.altKey
+          ? resizeBox(selectedBox, "se", dx, dy)
+          : clampBoxPosition(selectedBox, selectedBox.x + dx, selectedBox.y + dy);
+        const changed = (Object.keys(next) as (keyof PageBox)[])
+          .some((key) => Math.abs(next[key]! - selectedBox[key]) > 1e-9);
+        if (changed) updateBox(selected, next);
       }
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
-  const upload = async (next: File) => {
-    if (!/\.(pdf|docx)$/i.test(next.name)) {
-      setError(
-        "Upload a PDF or Word .docx file. Save older .doc files as .docx first.",
-      );
-      return;
-    }
-    if (next.size > 20 * 1024 * 1024) {
-      setError("Document exceeds the 20 MB limit.");
-      return;
-    }
-    setBusy(
-      /\.docx$/i.test(next.name)
-        ? "Converting Word document and analyzing fields…"
-        : "Analyzing PDF…",
-    );
-    setError("");
-    try {
-      const data = new FormData();
-      data.append("pdf", next);
-      const result = await templateJson<{
-        definition: Definition;
-        scanned_pages: number[];
-        render_pdf?: string | null;
-      }>("/api/templates/analyze", { method: "POST", body: data });
-      history.reset({
-        title: next.name.replace(/\.(pdf|docx)$/i, ""),
-        definition: {
-          ...result.definition,
-          fields: result.definition.fields.map((item) => ({
-            ...item,
-            kind: kinds.includes(item.kind) ? item.kind : "text",
-            alignment: "center",
-          })),
-          extractions: result.definition.extractions || [],
-        },
-      });
-      setFile(next);
-      setOriginal(
-        result.render_pdf
-          ? Uint8Array.from(atob(result.render_pdf), (char) =>
-              char.charCodeAt(0),
-            )
-          : new Uint8Array(await next.arrayBuffer()),
-      );
-      setCleaned(null);
-      const first = firstEditableField(result.definition.fields);
-      setSelected(first ? { kind: "field", id: first.id } : null);
-      setDirty(true);
-      setScanned(result.scanned_pages);
-      setSampleImages({});
-      setSampleValues({});
-      setRevisionId("");
-      setSaved(null);
-      savedId.current = null;
-      copied.current = null;
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : "Could not analyze document",
-      );
-    } finally {
-      setBusy("");
-    }
-  };
-  const payload = (retainOriginal = false) => {
-    const data = new FormData();
-    if (retainOriginal) {
-      if (file) data.append("pdf", file);
-    } else if (original) {
-      data.append(
-        "pdf",
-        new Blob([Uint8Array.from(original)], { type: "application/pdf" }),
-        "review.pdf",
-      );
-    }
-    data.append("definition_json", JSON.stringify(definition));
-    return data;
-  };
-  const previewClean = async () => {
-    if (!definition) return;
-    if (issues.length) {
-      setError(issues.map((issue) => issue.message).join(" "));
-      return;
-    }
-    setBusy("Preparing template preview…");
-    setError("");
-    try {
-      const response = await templateRequest("/api/templates/review", {
-        method: "POST",
-        body: payload(),
-      });
-      cleanAreasRendered.current = JSON.stringify(definition.clear_areas);
-      setCleaned(new Uint8Array(await response.arrayBuffer()));
-      setMode(null);
-      setSelected(null);
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : "Could not prepare template",
-      );
-    } finally {
-      setBusy("");
-    }
-  };
-  const isCleanPreview = Boolean(cleaned);
-  const cleanAreasKey = JSON.stringify(definition?.clear_areas || []);
-  useEffect(() => {
-    if (!isCleanPreview || !definition || boxDragging || cleanAreasRendered.current === cleanAreasKey) return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      try {
-        const response = await templateRequest("/api/templates/review", {
-          method: "POST", body: payload(), signal: controller.signal,
-        });
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        if (!controller.signal.aborted) {
-          cleanAreasRendered.current = JSON.stringify(definition.clear_areas);
-          setCleaned(bytes);
-        }
-      } catch (cause) {
-        if (!controller.signal.aborted)
-          setError(cause instanceof Error ? cause.message : "Could not refresh clean template");
-      }
-    }, 180);
-    return () => { controller.abort(); window.clearTimeout(timer); };
-    // payload captures the same definition and upload inputs listed here.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isCleanPreview, definition, original, file, boxDragging, cleanAreasKey]);
-  const save = async () => {
-    if (issues.length) {
-      setError(issues.map((issue) => issue.message).join(" "));
-      return;
-    }
-    if (!title.trim() || !definition?.fields.length) {
-      setError("Enter a title and add an input or image field.");
-      return;
-    }
-    setBusy("Saving template revision…");
-    setError("");
-    try {
-      const data = payload(true);
-      data.append("title", title.trim());
-      data.append("reviewed", "true");
-      if (revisionId) data.append("expected_revision_id", revisionId);
-      const result = await templateJson<TemplateDetail>(
-        revisionId
-          ? `/api/templates/${templateId || savedId.current}`
-          : "/api/templates",
-        { method: revisionId ? "PUT" : "POST", body: data },
-      );
-      setRevisionId(result.revision_id);
-      setSaved(result);
-      setDirty(false);
-      savedId.current = result.id;
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : "Could not save template",
-      );
-    } finally {
-      setBusy("");
-    }
-  };
   const start = (
     event: PointerEvent<SVGElement>,
     page: number,
     selection?: BoxSelection,
     edge?: Edge,
   ) => {
-    if (busy || !definition) return;
+    if (busy || !definition || event.button !== 0) return;
     event.stopPropagation();
     const p = pointOnPage(event);
     p.svg.setPointerCapture(event.pointerId);
@@ -743,41 +784,45 @@ export default function TemplateBuilder({
         height: 0.002,
       };
     const next: BoxSelection = { kind: mode === "cover" ? "cover" : "field", id };
-    if (mode === "image") setExtractionImage(id);
-    change((current) =>
-      mode === "cover"
-        ? {
-            ...current,
-            clear_areas: [...current.clear_areas, { ...box, color: "#ffffff" }],
-          }
-        : {
-            ...current,
-            clear_areas: [...current.clear_areas, { ...box, color: "#ffffff" }],
-            fields: [
-              ...current.fields,
-              {
-                ...box,
-                label: mode === "image" ? "Image" : "Input field",
-                kind: mode === "image" ? "image" : "text",
-                role: null,
-                required: true,
-                ...style,
-                alignment: "center",
-                options: [],
-                calculation: null,
-                image_fit: "cover",
-                suggested_value: "",
-              },
-            ],
-          },
-    );
-    setSelected(next);
+    const create = (drawn: PageBox) => {
+      const box = { ...drawn, id };
+      if (mode === "image") setExtractionImage(id);
+      change((current) =>
+        mode === "cover"
+          ? {
+              ...current,
+              clear_areas: [...current.clear_areas, { ...box, color: "#ffffff" }],
+            }
+          : {
+              ...current,
+              clear_areas: [...current.clear_areas, { ...box, color: "#ffffff" }],
+              fields: [
+                ...current.fields,
+                {
+                  ...box,
+                  label: mode === "image" ? "Image" : "Input field",
+                  kind: mode === "image" ? "image" : "text",
+                  role: null,
+                  required: true,
+                  ...style,
+                  alignment: "center",
+                  options: [],
+                  calculation: null,
+                  image_fit: "cover",
+                  suggested_value: "",
+                },
+              ],
+            },
+      );
+      setSelected(next);
+    };
     drag.current = {
       start: p,
       selection: next,
       origin: box,
       action: "draw",
       recorded: true,
+      pending: { x: event.clientX, y: event.clientY, create },
     };
   };
   const move = (event: PointerEvent<SVGSVGElement>) => {
@@ -785,6 +830,13 @@ export default function TemplateBuilder({
     if (!gesture) return;
     const p = pointOnPage(event),
       box = gesture.origin;
+    if (gesture.pending) {
+      const { x, y, create } = gesture.pending;
+      if (Math.hypot(event.clientX - x, event.clientY - y) < 4) return;
+      gesture.pending = undefined;
+      create({ page: box.page, ...drawBox(gesture.start, p) });
+      return;
+    }
     if (gesture.action === "move" && gesture.group && gesture.group.length > 1) {
       change(current => moveBoxes(current, gesture.group!, p.x - gesture.start.x, p.y - gesture.start.y), !gesture.recorded);
       gesture.recorded = true;
@@ -810,10 +862,12 @@ export default function TemplateBuilder({
   };
   const finish = () => {
     const gesture = drag.current;
-    if (gesture?.action === "draw" && gesture.selection.kind === "field")
-      nameNewField.current = gesture.selection.id;
     drag.current = null;
     setBoxDragging(false);
+    // A click without a drag keeps the tool active instead of adding an invisible box.
+    if (gesture?.pending) return;
+    if (gesture?.action === "draw" && gesture.selection.kind === "field")
+      nameNewField.current = gesture.selection.id;
     setMode(null);
   };
   const bind = (id: string, target: string) => {
@@ -839,6 +893,11 @@ export default function TemplateBuilder({
   const extract = async () => {
     const field = extractionField;
     if (!field || !original) return;
+    if ((definition?.extractions.length || 0) >= 100) {
+      setError("A template can hold 100 extracted items. Remove one first.");
+      return;
+    }
+    setError("");
     try {
       const sample =
         sampleImages[field.id] ||
@@ -852,15 +911,22 @@ export default function TemplateBuilder({
     }
   };
   const scan = async (page: number) => {
-    if (!original) return;
-    setBusy("Detecting scanned page locally…");
+    if (!original || !definition || busy) return;
+    setBusy(`Detecting fields on scanned page ${page + 1} locally…`);
+    setError("");
     try {
-      const fields = await detectScannedPage(original, page);
+      const fields = (await detectScannedPage(original, page)).map(editorField);
+      if (!fields.length) {
+        setScanned((current) => current.filter((item) => item !== page));
+        setError("No closed outlines found. Add fields manually.");
+        return;
+      }
+      let added: TemplateField[] = [];
       change((current) => {
         // Every scanned field sits over a page image. Add each field and its
         // attached cover atomically, including when nearing the box limits.
         const capacity = Math.max(0, Math.min(300-current.fields.length, 400-current.clear_areas.length));
-        const added = fields.slice(0, capacity);
+        added = fields.slice(0, capacity);
         return {
           ...current,
           fields: [...current.fields, ...added],
@@ -869,9 +935,9 @@ export default function TemplateBuilder({
           )],
         };
       });
-      setScanned((current) => current.filter((item) => item !== page));
-      if (!fields.length)
-        setError("No closed outlines found. Add fields manually.");
+      setDetected((current) => ({ ...current, [page]: added.map((item) => item.id) }));
+      if (added.length < fields.length)
+        setError(`Template box limit reached: added ${added.length} of ${fields.length} detected fields.`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not scan page");
     } finally {
@@ -879,14 +945,12 @@ export default function TemplateBuilder({
     }
   };
   const previewFlow = async () => {
+    if (busy) return;
     if (!definition?.fields.length) {
       setError("Add at least one input or image field first.");
       return;
     }
-    if (issues.length) {
-      setError(issues.map((issue) => issue.message).join(" "));
-      return;
-    }
+    if (showFirstProblem()) return;
     setBusy("Preparing report creation preview…");
     setError("");
     try {
@@ -906,8 +970,8 @@ export default function TemplateBuilder({
     }
   };
   const effectiveStyle = field || style;
-  const fontChange = (updates: Partial<typeof style>) => {
-    if (field) updateField(updates);
+  const fontChange = (updates: Partial<typeof style>, control = "") => {
+    if (field) updateField(updates, control);
     else setStyle((current) => ({ ...current, ...updates }));
   };
 
@@ -921,6 +985,7 @@ export default function TemplateBuilder({
         <Button
           size="sm"
           variant={mode === "input" ? "default" : "outline"}
+          aria-pressed={mode === "input"}
           onClick={() => {
             setMode("input");
             setCoverOnly(false);
@@ -931,6 +996,7 @@ export default function TemplateBuilder({
         <Button
           size="sm"
           variant={mode === "image" ? "default" : "outline"}
+          aria-pressed={mode === "image"}
           onClick={() => {
             setMode("image");
             setCoverOnly(false);
@@ -941,6 +1007,7 @@ export default function TemplateBuilder({
         <Button
           size="sm"
           variant={mode === "cover" ? "default" : "outline"}
+          aria-pressed={mode === "cover"}
           onClick={() => {
             setMode("cover");
           }}
@@ -998,7 +1065,7 @@ export default function TemplateBuilder({
             type="color"
             value={effectiveStyle.color}
             disabled={selected?.kind === "cover" || field?.kind === "image"}
-            onChange={(event) => fontChange({ color: event.target.value })}
+            onChange={(event) => fontChange({ color: event.target.value }, "color")}
           />
         </label>
         <Button
@@ -1015,7 +1082,7 @@ export default function TemplateBuilder({
           size="icon"
           variant="ghost"
           aria-label="Redo"
-          title="Redo (Ctrl/Cmd+Shift+Z)"
+          title="Redo (Ctrl/Cmd+Shift+Z or Ctrl+Y)"
           disabled={!history.canRedo || !!busy}
           onClick={() => step(true)}
         >
@@ -1026,6 +1093,7 @@ export default function TemplateBuilder({
 
   if (trial && definition && !saved)
     return (
+      <>
       <TemplateEditor
         templateId="unsaved-preview"
         draftId={null}
@@ -1047,10 +1115,30 @@ export default function TemplateBuilder({
           error,
         }}
       />
+      {busy && (
+        <div className="feedback-toast" role="status">
+          {busy}
+        </div>
+      )}
+      </>
     );
 
+  const blockFileNavigation = (event: DragEvent<HTMLElement>) => {
+    if (
+      event.dataTransfer.types.includes("Files") &&
+      !(event.target as Element).closest?.('input[type="file"]')
+    )
+      event.preventDefault();
+  };
+
   return (
-    <main ref={root} className="catalog-shell template-builder-shell">
+    <main
+      ref={root}
+      className="catalog-shell template-builder-shell"
+      onBlur={() => { typing.current = ""; }}
+      onDragOver={blockFileNavigation}
+      onDrop={blockFileNavigation}
+    >
       <header className="catalog-header">
         <a
           className="back-link"
@@ -1077,13 +1165,33 @@ export default function TemplateBuilder({
         <section className="catalog-content">
           <p>Opening {saved.title}…</p>
         </section>
+      ) : !definition && templateId ? (
+        <section className="catalog-content">
+          {loadError && (
+            <div className="list-state">
+              <p role="alert">{loadError}</p>
+              <Button variant="outline" onClick={() => window.location.reload()}>
+                Try opening again
+              </Button>
+            </div>
+          )}
+        </section>
       ) : !definition ? (
         <section className="catalog-content">
           <div
             className="template-upload"
-            onDragOver={(event) => event.preventDefault()}
+            style={fileOver ? { borderColor: "#263bb5", background: "#f1f4ff" } : undefined}
+            onDragOver={(event) => {
+              event.preventDefault();
+              setFileOver(true);
+            }}
+            onDragLeave={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+                setFileOver(false);
+            }}
             onDrop={(event) => {
               event.preventDefault();
+              setFileOver(false);
               const next = event.dataTransfer.files[0];
               if (next) void upload(next);
             }}
@@ -1091,7 +1199,8 @@ export default function TemplateBuilder({
             <h2>Upload your report PDF or Word document</h2>
             <p>
               Choose a PDF or Word .docx file. Export Excel sheets as PDF. Text,
-              outlined boxes, and scanned pages are supported.
+              outlined boxes, and scanned pages are supported. Drop a file here
+              or choose one, up to 20 MB and 20 pages.
             </p>
             <input
               ref={uploadInput}
@@ -1115,7 +1224,7 @@ export default function TemplateBuilder({
           </div>
         </section>
       ) : (
-        <div className="template-workspace">
+        <div className="template-workspace" inert={saving}>
           <aside className="template-sidebar">
             <label className="field-stack">
               <span>Template name</span>
@@ -1123,19 +1232,22 @@ export default function TemplateBuilder({
                 value={title}
                 maxLength={100}
                 onChange={(event) => {
-                  history.set((current) =>
-                    current
-                      ? { ...current, title: event.target.value }
-                      : current,
+                  history.set(
+                    (current) =>
+                      current
+                        ? { ...current, title: event.target.value }
+                        : current,
+                    startsUndoStep("title"),
                   );
                   setDirty(true);
                   setSaved(null);
                 }}
               />
             </label>
-            <p className="template-help">
-              Click a box to select it. Drag to move; drag an edge or corner to
-              resize. Delete removes it. Arrow keys nudge; Alt+arrows resize.
+            <p className="template-help" aria-live="polite">
+              {mode
+                ? "Drag on the page to draw the box. Press Escape to cancel."
+                : "Click a box to select it. Drag to move; drag an edge or corner to resize. Delete removes it. Arrow keys nudge; Alt+arrows resize. Ctrl/Cmd-click selects several; Ctrl/Cmd+C and V copy them."}
             </p>
             <div className="sidebar-view-actions">
               <Button
@@ -1190,8 +1302,9 @@ export default function TemplateBuilder({
                         ref={labelInput}
                         value={field.label}
                         maxLength={160}
+                        aria-invalid={!field.label}
                         onChange={(event) =>
-                          updateField({ label: event.target.value })
+                          updateField({ label: event.target.value }, "label")
                         }
                         onKeyDown={(event) => {
                           if (event.key === "Enter" && !event.nativeEvent.isComposing) {
@@ -1210,7 +1323,7 @@ export default function TemplateBuilder({
                           changeType(event.target.value as FieldKind)
                         }
                       >
-                        {kinds.map((kind) => (
+                        {builderKinds.map((kind) => (
                           <option key={kind}>{kind}</option>
                         ))}
                       </select>
@@ -1250,22 +1363,17 @@ export default function TemplateBuilder({
                             maxLength={20000}
                             value={String(field.default_value ?? "")}
                             onChange={(event) =>
-                              updateField({ default_value: event.target.value })
+                              updateField({ default_value: event.target.value }, "default")
                             }
                           />
                         ) : (
                           <Input
-                            type={
-                              field.kind === "number"
-                                ? "text"
-                                : field.kind === "date"
-                                  ? "date"
-                                  : "text"
-                            }
-                            step={field.kind === "number" ? "any" : undefined}
+                            type={field.kind === "date" ? "date" : "text"}
+                            inputMode={field.kind === "number" ? "decimal" : undefined}
+                            aria-invalid={field.kind === "number" && problemIds.has(field.id)}
                             value={String(field.default_value ?? "")}
                             onChange={(event) =>
-                              updateField({ default_value: event.target.value })
+                              updateField({ default_value: event.target.value }, "default")
                             }
                           />
                         )}
@@ -1491,7 +1599,7 @@ export default function TemplateBuilder({
                               ? { ...item, color: event.target.value }
                               : item,
                           ),
-                        }))
+                        }), true, `cover:${selected?.id}`)
                       }
                     />
                   </label>
@@ -1502,7 +1610,7 @@ export default function TemplateBuilder({
             {issues.length > 0 && (
               <div className="calculation-errors" role="alert">
                 {issues.map((issue) => (
-                  <div className="calculation-error-item" key={issue.message}>
+                  <div className="calculation-error-item" key={`${issue.fieldIds[0]}:${issue.message}`}>
                     <button
                       type="button"
                       className="calculation-error-link"
@@ -1520,9 +1628,9 @@ export default function TemplateBuilder({
                             type="button"
                             key={id}
                             onClick={() => jumpToField(id)}
-                            aria-label={`Go to ${target.label}`}
+                            aria-label={`Go to ${target.label || "unnamed field"}`}
                           >
-                            {target.label}
+                            {target.label || "Unnamed field"}
                           </button>
                         ) : null;
                       })}
@@ -1623,7 +1731,9 @@ export default function TemplateBuilder({
               </section>
             )}
 
-            {scanned.map((page) => (
+            {scanned.filter((page) => !detected[page]?.some(
+              (id) => definition.fields.some((item) => item.id === id),
+            )).map((page) => (
               <Button
                 key={page}
                 size="sm"
@@ -1784,7 +1894,10 @@ export default function TemplateBuilder({
       </AlertDialog>
       {error && (
         <div className="feedback-toast" role="alert">
-          {error}
+          <p>{error}</p>
+          <Button size="sm" variant="ghost" onClick={() => setError("")}>
+            Dismiss
+          </Button>
         </div>
       )}
       {cropImage && (

@@ -5,6 +5,7 @@ import type {
   Region,
   TemplateField,
   ClearArea,
+  FieldKind,
 } from "./template-api";
 
 export type CopiedBox = {
@@ -37,6 +38,12 @@ export function moveBoxes(definition: Definition, boxes: CopiedBox[], dx: number
     Math.min(dx, Math.min(...bounds.map(box => 1 - box.x - box.width))));
   dy = Math.max(-Math.min(...bounds.map(box => box.y)),
     Math.min(dy, Math.min(...bounds.map(box => 1 - box.y - box.height))));
+  const unmoved = boxes.every(({kind, box}) => {
+    const current = (kind === "field" ? definition.fields : definition.clear_areas)
+      .find(item => item.id === box.id);
+    return current?.x === box.x + dx && current.y === box.y + dy;
+  });
+  if (unmoved) return definition;
   const fields = new Map<string, PageBox>(), covers = new Map<string, PageBox>();
   for (const {kind, box} of boxes) {
     const moved = {page: box.page, width: box.width, height: box.height,
@@ -93,6 +100,20 @@ export function duplicateBox(
             height: copied.cover?.height ?? shifted.height,
             color: copied.cover?.color || "#ffffff" },
         ],
+  };
+}
+
+export const builderKinds: FieldKind[] = ["text", "number", "date", "image", "calculated"];
+
+/** Map retired field kinds to ones the template builder can edit and save. */
+export function editorField(field: TemplateField): TemplateField {
+  const kind = builderKinds.includes(field.kind) ? field.kind : "text";
+  const value = field.default_value;
+  return {
+    ...field,
+    kind,
+    alignment: field.alignment || "center",
+    ...(typeof value === "boolean" ? { default_value: value ? "✓" : "" } : {}),
   };
 }
 

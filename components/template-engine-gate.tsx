@@ -22,7 +22,13 @@ export default function TemplateEngineGate({ templateId, draftId, children }: {
       .catch(cause => { if (!cancelled) setError(cause instanceof Error ? cause.message : "Could not open template"); });
     return () => { cancelled = true; };
   }, [templateId, draftId, canEdit]);
-  if (error) return <p role="alert" className="list-state">{error}</p>;
+  if (error) return (
+    <div className="list-state">
+      <p role="alert">{error}</p>
+      {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- Full navigation avoids this project's Vinext Link runtime mismatch. */}
+      <a className="back-link" href="/">Back to template library</a>
+    </div>
+  );
   if (!kind) return <p className="list-state">Opening document…</p>;
   return children;
 }

@@ -64,8 +64,8 @@ export async function pdfRegionImage(
   box: PageBox,
 ): Promise<File> {
   const loading = loadPdf(source.slice());
-  const pdf = await loading.promise;
   try {
+    const pdf = await loading.promise;
     const page = await pdf.getPage(box.page + 1),
       size = page.getViewport({ scale: 1 }),
       viewport = page.getViewport({
@@ -114,9 +114,9 @@ export async function detectScannedPage(
   pageNumber: number,
 ): Promise<TemplateField[]> {
   const loading = loadPdf(source.slice());
-  const pdf = await loading.promise;
   let worker: Awaited<ReturnType<typeof createWorker>> | undefined;
   try {
+    const pdf = await loading.promise;
     const page = await pdf.getPage(pageNumber + 1);
     const size = page.getViewport({ scale: 1 });
     const viewport = page.getViewport({
@@ -363,7 +363,8 @@ export async function detectScannedPage(
         first
           .map((word) => word.text)
           .join(" ")
-          .replace(/:$/, "") || `Scanned field ${index + 1}`;
+          .replace(/:$/, "")
+          .slice(0, 160) || `Scanned field ${index + 1}`;
       const top = first.length
         ? Math.max(...first.map((word) => word.bbox.y1 / canvas.height)) + 0.004
         : box.y + 0.004;
@@ -387,7 +388,8 @@ export async function detectScannedPage(
         suggested_value: inside
           .filter((word) => !first.includes(word))
           .map((word) => word.text)
-          .join(" "),
+          .join(" ")
+          .slice(0, 2000),
       };
     });
     return [...layout.fields, ...inferred].slice(0, 300);
