@@ -35,6 +35,7 @@ test.beforeEach(async () => {
   application = await electron.launch({ executablePath: executable, args: [desktop, `--user-data-dir=${profile}`], env });
   page = await application.firstWindow();
   await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 120_000 });
+  expect(await application.evaluate(({ app }) => app.getPath("userData"))).toBe(profile);
   // Answers the "unsaved changes" prompt, which would otherwise wait for a person.
   await application.evaluate(({ dialog }) => {
     dialog.showMessageBoxSync = () => 1;

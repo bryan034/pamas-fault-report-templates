@@ -7,7 +7,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 // Keep existing installations on their original data directory after rebranding.
-app.setPath("userData", path.join(app.getPath("appData"), "Report Formatter"));
+if (!app.commandLine.hasSwitch("user-data-dir"))
+  app.setPath("userData", path.join(app.getPath("appData"), "Report Formatter"));
 
 const BACKUP_EXTENSION = "rfbackup";
 const STARTUP_TIMEOUT_MS = 180_000; // First launch on a slow PC, with antivirus scanning.

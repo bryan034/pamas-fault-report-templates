@@ -19,6 +19,8 @@ async function launch(): Promise<{ application: ElectronApplication; page: Page 
   const application = await electron.launch({ executablePath: executable, args: [desktop, `--user-data-dir=${profile}`], env });
   const page = await application.firstWindow();
   await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 120_000 });
+  // Never let a test run touch the real installation's data folder.
+  expect(await application.evaluate(({ app }) => app.getPath("userData"))).toBe(profile);
   return { application, page };
 }
 
