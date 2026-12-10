@@ -39,23 +39,3 @@ def test_local_cors_does_not_allow_public_or_lookalike_origins(api, origin):
         "Access-Control-Request-Method": "POST",
     })
     assert preflight.status_code == 400
-
-
-def test_cloud_cors_still_has_no_local_origin_allowance():
-    # A fresh import reflects the configuration actually used by cloud startup,
-    # without starting the app or connecting to any database.
-    import os
-    from pathlib import Path
-    import subprocess
-    import sys
-
-    result = subprocess.run([
-        sys.executable, "-c",
-        "from app.template_main import app; "
-        "from fastapi.middleware.cors import CORSMiddleware; "
-        "cors = next(m for m in app.user_middleware if m.cls is CORSMiddleware); "
-        "assert cors.kwargs['allow_origin_regex'] is None",
-    ], cwd=Path(__file__).resolve().parents[1],
-        env={**os.environ, "TEMPLATE_ENVIRONMENT": "production"},
-        capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr

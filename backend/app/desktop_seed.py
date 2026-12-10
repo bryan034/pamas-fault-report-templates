@@ -1,9 +1,9 @@
 """Build the SQLite file of starter templates that the desktop installer ships.
 
 Run on the build computer only. Copies active templates and their revisions from
-TEMPLATE_SEED_SOURCE_URL, read-only; saved reports, photos, archived templates and
-sign-in records are left out. Point it at a disposable copy of the database, never
-at the live one (see docs/windows-desktop.md).
+TEMPLATE_SEED_SOURCE_URL, read-only; saved reports, photos and archived templates
+are left out. Point it at a disposable copy of the database, never at the live one
+(see docs/windows-desktop.md).
 """
 
 import argparse

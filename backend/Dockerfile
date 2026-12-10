@@ -15,8 +15,8 @@ COPY app ./app
 COPY migrations ./migrations
 COPY alembic.ini ./
 
-# Non-root in both local and cloud containers. Compose retains its existing
-# startup command; the image default runs the already-installed environment.
+# Non-root. Compose overrides the startup command; the image default runs the
+# already-installed environment.
 RUN useradd --uid 10001 --create-home appuser \
     && chown -R appuser:appuser /service /tmp/uv-cache
 USER appuser

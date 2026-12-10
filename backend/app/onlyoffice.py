@@ -1,10 +1,10 @@
 """Headless DOCX-to-PDF conversion only; no browser Word editor or save callbacks.
 
-Sources live briefly in PostgreSQL so a different backend instance can serve them.
-Only one expiring, signed GET route bypasses normal browser authentication.
+Sources live briefly in the database, where the converter fetches them through an
+expiring, signed link.
 """
+import logging
 import os
-import re
 import threading
 import time
 from datetime import timedelta
@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import httpx
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
@@ -22,12 +22,21 @@ from .template_database import WordConversionSource, engine, get_db, now
 from .word_conversion import DOCX_MIME, MAX_UPLOAD, ConverterUnavailable, validate_docx
 
 router = APIRouter(prefix="/api/word-conversion")
-SOURCE_PATH = re.compile(r"^/api/word-conversion/[a-f0-9-]{36}/source$")
 _slots = threading.BoundedSemaphore(2)
 
 
-def bridge_request(request: Request):
-    return request.method == "GET" and SOURCE_PATH.fullmatch(request.url.path) is not None
+class ConversionLinkLogFilter(logging.Filter):
+    def filter(self, record):
+        # Signed conversion links must not enter access logs.
+        if isinstance(record.args, tuple) and len(record.args) == 5:
+            args = list(record.args)
+            if isinstance(args[2], str) and args[2].startswith("/api/word-conversion/"):
+                args[2] = args[2].split("?", 1)[0]
+                record.args = tuple(args)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(ConversionLinkLogFilter())
 
 
 def native(template):

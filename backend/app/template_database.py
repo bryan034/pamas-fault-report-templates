@@ -18,7 +18,6 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from sqlalchemy.types import JSON
-from .deployment import is_cloud, validate_environment
 
 
 class Base(DeclarativeBase):
@@ -34,37 +33,6 @@ def utc_iso(value: datetime) -> str:
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc).isoformat()
-
-
-class ApplicationUser(Base):
-    """Application-wide grants. The single owner is configured outside the DB."""
-
-    __tablename__ = "application_users"
-    email: Mapped[str] = mapped_column(String(254), primary_key=True)
-    role: Mapped[str] = mapped_column(String(12))
-    updated_by: Mapped[str] = mapped_column(String(254))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
-
-
-class LoginAttempt(Base):
-    """One-use, browser-bound OAuth transactions; never Google access tokens."""
-
-    __tablename__ = "application_login_attempts"
-    state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    browser_hash: Mapped[str] = mapped_column(String(64))
-    nonce: Mapped[str] = mapped_column(String(128))
-    verifier: Mapped[str] = mapped_column(String(128))
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
-
-
-class LoginSession(Base):
-    """Only a hash of the random cookie is stored; grants are checked per request."""
-
-    __tablename__ = "application_sessions"
-    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    subject: Mapped[str] = mapped_column(String(255))
-    email: Mapped[str] = mapped_column(String(254), index=True)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class Template(Base):
@@ -194,28 +162,11 @@ _engine = None
 def engine():
     global _engine
     if _engine is None:
-        validate_environment()
         url = os.environ.get(
             "TEMPLATE_DATABASE_URL",
             "postgresql+psycopg://templates:templates@127.0.0.1:5434/templates",
         )
-        options = {"pool_pre_ping": True}
-        if is_cloud():
-            # Small bounded pool per Python process. Use Supabase's session
-            # pooler (5432), not transaction mode (6543).
-            options.update(
-                pool_size=3,
-                max_overflow=2,
-                pool_recycle=300,
-                pool_timeout=15,
-                connect_args={"connect_timeout": 10},
-                execution_options={
-                    "schema_translate_map": {
-                        None: os.environ["TEMPLATE_DATABASE_SCHEMA"]
-                    }
-                },
-            )
-        _engine = create_engine(url, **options)
+        _engine = create_engine(url, pool_pre_ping=True)
         if make_url(url).get_backend_name() == "sqlite":
             event.listen(_engine, "connect", configure_sqlite)
     return _engine
