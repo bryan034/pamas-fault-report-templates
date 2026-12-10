@@ -88,6 +88,17 @@ def safety_copy(data_dir: Path, database: Path, reason: str):
         old.unlink()
 
 
+def set_aside(data_dir: Path, database: Path):
+    """Keep an unreadable database, with its journal, out of the way of a restore."""
+    folder = data_dir / SAFETY_FOLDER
+    folder.mkdir(exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+    for suffix in ("", "-wal", "-shm"):
+        part = database.with_name(database.name + suffix)
+        if part.exists():
+            os.replace(part, folder / f"{stamp}-{part.name}.damaged")
+
+
 def prepare_database(data_dir: Path, seed: Path | None) -> Path:
     """Apply a staged restore or install bundled templates. Never overwrite existing data otherwise."""
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -96,10 +107,15 @@ def prepare_database(data_dir: Path, seed: Path | None) -> Path:
     if pending.exists():
         verify_database(pending)
         if database.exists():
-            safety_copy(data_dir, database, "before-restore")
-            with closing(sqlite3.connect(database)) as current:
-                # Clear the WAL first: replaying it over the restored file would corrupt it.
-                current.execute("PRAGMA journal_mode=DELETE").fetchone()
+            try:
+                safety_copy(data_dir, database, "before-restore")
+                with closing(sqlite3.connect(database)) as current:
+                    # Clear the WAL first: replaying it over the restored file would corrupt it.
+                    current.execute("PRAGMA journal_mode=DELETE").fetchone()
+            except sqlite3.OperationalError:
+                raise
+            except (sqlite3.DatabaseError, ValueError):
+                set_aside(data_dir, database)
         os.replace(pending, database)
     elif not database.exists() and seed is not None and seed.exists():
         temporary = database.with_name(f"{DATABASE_NAME}.{uuid4().hex}.tmp")

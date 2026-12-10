@@ -25,6 +25,11 @@ def validate_docx(payload: bytes) -> None:
     """Check OOXML before LibreOffice: no ZIP bombs, macros or external fetches."""
     if len(payload) > MAX_UPLOAD:
         raise ValueError("Word document exceeds the 20 MB limit")
+    # Encrypted .docx files and legacy .doc files share the OLE container signature.
+    if payload.startswith(bytes.fromhex("d0cf11e0a1b11ae1")):
+        raise ValueError(
+            "This Word file is password-protected or in the old .doc format. Remove the password and save it as .docx."
+        )
     try:
         with ZipFile(BytesIO(payload)) as archive:
             entries = archive.infolist()

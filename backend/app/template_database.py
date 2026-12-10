@@ -29,6 +29,13 @@ def now():
     return datetime.now(timezone.utc)
 
 
+def utc_iso(value: datetime) -> str:
+    # SQLite drops the offset; stored timestamps are UTC.
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).isoformat()
+
+
 class ApplicationUser(Base):
     """Application-wide grants. The single owner is configured outside the DB."""
 
