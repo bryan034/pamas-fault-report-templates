@@ -770,8 +770,10 @@ export default function TemplateEditor({
     }
   };
   const save = async (publishConfiguration = false, automatic = false) => {
-    setConfigurationDialog(false);
-    if (!automatic) setManualSaving(true);
+    if (!automatic) {
+      setConfigurationDialog(false);
+      setManualSaving(true);
+    }
     setSaving(true);
     // Queue behind an in-flight save so a click during autosave is not dropped
     // and a new report is never created twice.
