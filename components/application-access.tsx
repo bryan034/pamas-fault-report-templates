@@ -29,6 +29,7 @@ export function ApplicationAccess({ children }: { children: React.ReactNode }) {
   const [loginEnabled, setLoginEnabled] = useState(false);
   const [callbackError, setCallbackError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [signingOut, setSigningOut] = useState(false);
   const pathname = usePathname();
   const router = useRouter();
 
@@ -56,19 +57,31 @@ export function ApplicationAccess({ children }: { children: React.ReactNode }) {
     return () => { active = false; };
   }, [attempt]);
 
+  const unavailable = ![401, 403].includes(status) || !loginEnabled;
   // A dedicated sign-in URL also works when opening a protected editor directly.
   useEffect(() => {
     if (loading) return;
     if (user && pathname === "/login") router.replace("/");
-    else if (!user && pathname !== "/login") {
+    else if (!user && !unavailable && pathname !== "/login") {
       const query = callbackError === "not_approved" || callbackError === "login_failed"
         ? `?auth_error=${callbackError}` : "";
       router.replace(`/login${query}`);
     }
-  }, [loading, user, pathname, callbackError, router]);
+  }, [loading, user, unavailable, pathname, callbackError, router]);
 
   const canManage = user?.role === "owner";
-  const unavailable = ![401, 403].includes(status) || !loginEnabled;
+  const signOut = async () => {
+    setSigningOut(true);
+    setError("");
+    try {
+      await templateJson("/api/auth/logout", {method: "POST"});
+      // Full navigation discards private editor state and rechecks the session.
+      window.location.assign(new URL("/login", window.location.origin).href);
+    } catch (cause) {
+      setError(`Could not sign out. ${cause instanceof Error ? cause.message : "Try again."}`);
+      setSigningOut(false);
+    }
+  };
   return (
     <Context.Provider value={{user, loading, error, canManage, canEdit: canManage || user?.role === "editor"}}>
       {loading || !user ? (
@@ -84,13 +97,7 @@ export function ApplicationAccess({ children }: { children: React.ReactNode }) {
               <span>{user.mode === "local" ? "Local development — no login" : `${user.email} · ${user.role}`}</span>
               {(canManage || user.mode === "local") && <a href="/access">Manage access</a>}
             </>}
-            {user.mode === "google" && <button type="button" onClick={async () => {
-              try {
-                await templateJson("/api/auth/logout", {method: "POST"});
-                // Full navigation discards private editor state and rechecks the session.
-                window.location.assign(new URL("/login", window.location.origin).href);
-              } catch (cause) {setError(cause instanceof Error ? cause.message : "Could not sign out");}
-            }}>Sign out</button>}
+            {user.mode === "google" && <button type="button" disabled={signingOut} onClick={() => void signOut()}>Sign out</button>}
           </div>
           {error && <p className="access-action-error" role="alert">{error}</p>}
           {children}

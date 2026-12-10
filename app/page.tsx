@@ -1,7 +1,7 @@
 "use client";
 // Full navigation avoids the Vinext Link runtime mismatch.
-import { useCallback, useEffect, useState } from "react";
-import { FileText, Pencil, Plus, Trash2, RotateCcw } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { FileText, Pencil, Plus, Trash2, RotateCcw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useApplicationAccess } from "@/components/application-access";
@@ -29,12 +29,14 @@ type Card = {
 };
 function TemplateCard({
   card,
+  restoring,
   onArchive,
   onRestore,
   onDelete,
   onRename,
 }: {
   card: Card;
+  restoring: boolean;
   onArchive: () => void;
   onRestore: () => void;
   onDelete: () => void;
@@ -43,20 +45,34 @@ function TemplateCard({
   const { canEdit } = useApplicationAccess();
   const [editing, setEditing] = useState(false),
     [title, setTitle] = useState(card.title),
+    [saving, setSaving] = useState(false),
     [error, setError] = useState("");
+  const renameButton = useRef<HTMLButtonElement>(null);
+  const closeRename = () => {
+    setEditing(false);
+    setError("");
+    window.requestAnimationFrame(() => renameButton.current?.focus());
+  };
   const save = async () => {
+    if (saving) return;
     if (!title.trim()) {
       setError("Enter a template name.");
       return;
     }
+    if (title.trim() === card.title) {
+      closeRename();
+      return;
+    }
+    setSaving(true);
     try {
       await onRename(title.trim());
-      setEditing(false);
-      setError("");
+      closeRename();
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : "Could not rename template",
       );
+    } finally {
+      setSaving(false);
     }
   };
   return (
@@ -66,7 +82,7 @@ function TemplateCard({
         className="template-card-preview"
         aria-label={`Open ${card.title}`}
       >
-        <img src={card.thumbnail} alt={`${card.title} blank form`} />
+        <img src={card.thumbnail} alt={`${card.title} blank form`} loading="lazy" />
       </a>
       <div className="template-card-body">
         <div className="template-card-title">
@@ -76,24 +92,39 @@ function TemplateCard({
           {editing ? (
             <div className="rename-inline">
               <Input
+                aria-label={`New name for ${card.title}`}
+                autoFocus
+                onFocus={(event) => event.target.select()}
                 value={title}
                 maxLength={100}
+                readOnly={saving}
                 onChange={(event) => setTitle(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") void save();
-                  if (event.key === "Escape") setEditing(false);
+                  if (event.key === "Escape" && !saving) closeRename();
                 }}
               />
-              <Button size="sm" onClick={() => void save()}>
-                Save
+              <Button size="sm" disabled={saving} onClick={() => void save()}>
+                {saving ? "Saving…" : "Save"}
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label="Cancel rename"
+                disabled={saving}
+                onClick={closeRename}
+              >
+                <X size={16} />
               </Button>
             </div>
           ) : (
             <>
               <h3>{card.title}</h3>
               {canEdit && <Button
+                ref={renameButton}
                 size="icon"
                 variant="ghost"
+                title="Rename"
                 aria-label={`Rename ${card.title}`}
                 onClick={() => {
                   setTitle(card.title);
@@ -104,10 +135,11 @@ function TemplateCard({
               </Button>}
             </>
           )}
-          {canEdit && !card.archived && (
+          {canEdit && !card.archived && !editing && (
             <Button
               size="icon"
               variant="ghost"
+              title="Archive template"
               aria-label={`Delete ${card.title}`}
               onClick={onArchive}
             >
@@ -137,9 +169,10 @@ function TemplateCard({
                 size="sm"
                 variant="outline"
                 aria-label={`Recover ${card.title}`}
+                disabled={restoring}
                 onClick={onRestore}
               >
-                <RotateCcw size={14} /> Recover
+                <RotateCcw size={14} /> {restoring ? "Recovering…" : "Recover"}
               </Button>
               <Button
                 size="sm"
@@ -167,7 +200,12 @@ export default function Home() {
   const [cards, setCards] = useState<Card[]>([]),
     [showArchived, setShowArchived] = useState(false);
   const [pending, setPending] = useState<Card | null>(null),
+    [confirming, setConfirming] = useState(false),
     [busy, setBusy] = useState(false),
+    [actionError, setActionError] = useState(""),
+    [restoring, setRestoring] = useState<string[]>([]),
+    [notice, setNotice] = useState(""),
+    [loading, setLoading] = useState(true),
     [error, setError] = useState("");
   const load = useCallback(async () => {
     const results = await Promise.allSettled([
@@ -176,31 +214,46 @@ export default function Home() {
         "/api/templates?archived=true",
       ),
     ]);
-    const next: Card[] = [];
-    for (const result of results)
-      if (result.status === "fulfilled" && "templates" in result.value)
-        for (const item of result.value.templates)
-          next.push({
-            id: item.id,
-            title: item.title,
-            archived: !!item.archived,
-            url: `/templates/custom/${item.id}`,
-            thumbnail: `${templateApiBase()}/api/templates/${item.id}/thumbnail`,
-          });
-    setCards(next);
+    const toCard = (item: TemplateSummary): Card => ({
+      id: item.id,
+      title: item.title,
+      archived: !!item.archived,
+      url: `/templates/custom/${item.id}`,
+      thumbnail: `${templateApiBase()}/api/templates/${item.id}/thumbnail`,
+    });
+    setCards((current) =>
+      results.flatMap((result, index) =>
+        result.status === "fulfilled"
+          ? result.value.templates.map(toCard)
+          : current.filter((card) => card.archived === (index === 1)),
+      ),
+    );
     const failed = results.find((result) => result.status === "rejected");
     setError(
       failed?.status === "rejected"
         ? String(failed.reason?.message || "Could not load templates")
         : "",
     );
+    setLoading(false);
   }, []);
   useEffect(() => {
     void Promise.resolve().then(load);
   }, [load]);
+  const retry = () => {
+    setLoading(true);
+    setError("");
+    void load();
+  };
+  const confirm = (card: Card) => {
+    setPending(card);
+    setActionError("");
+    setNotice("");
+    setConfirming(true);
+  };
   const archive = async () => {
     if (!pending) return;
     setBusy(true);
+    setActionError("");
     try {
       await templateJson(
         pending.archived
@@ -210,10 +263,15 @@ export default function Home() {
           method: "DELETE",
         },
       );
-      setPending(null);
       await load();
+      setConfirming(false);
+      setNotice(
+        pending.archived
+          ? `Permanently deleted “${pending.title}”.`
+          : `Archived “${pending.title}”. Find it under Show archived templates.`,
+      );
     } catch (cause) {
-      setError(
+      setActionError(
         cause instanceof Error ? cause.message : "Could not change template",
       );
     } finally {
@@ -221,15 +279,21 @@ export default function Home() {
     }
   };
   const restore = async (card: Card) => {
+    setRestoring((current) => [...current, card.id]);
+    setNotice("");
+    setActionError("");
     try {
       await templateJson(`/api/templates/${card.id}/restore`, {
         method: "POST",
       });
       await load();
+      setNotice(`Recovered “${card.title}”. It is back in your active templates.`);
     } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : "Could not restore template",
+      setActionError(
+        `Could not recover “${card.title}”. ${cause instanceof Error ? cause.message : "Try again."}`,
       );
+    } finally {
+      setRestoring((current) => current.filter((id) => id !== card.id));
     }
   };
   const rename = async (card: Card, title: string) => {
@@ -241,6 +305,7 @@ export default function Home() {
     await templateJson(`/api/templates/${card.id}`, init);
     await load();
   };
+  const shown = cards.filter((card) => card.archived === showArchived);
   return (
     <main className="catalog-shell">
       <header className="catalog-header">
@@ -272,30 +337,69 @@ export default function Home() {
           />
           Show archived templates
         </label>
-        <div className="template-grid">
-          {cards
-            .filter((card) => card.archived === showArchived)
-            .map((card) => (
-              <TemplateCard
-                key={card.id}
-                card={card}
-                onArchive={() => setPending(card)}
-                onRestore={() => void restore(card)}
-                onDelete={() => setPending(card)}
-                onRename={(title) => rename(card, title)}
-              />
-            ))}
-        </div>
         {error && (
-          <p className="catalog-error" role="alert">
-            {error}
+          <div className="catalog-error mb-4 flex flex-wrap items-center justify-between gap-3" role="alert">
+            <span>{error}</span>
+            <Button size="sm" variant="outline" onClick={retry}>
+              Try again
+            </Button>
+          </div>
+        )}
+        {actionError && !confirming && (
+          <p className="catalog-error mb-4" role="alert">
+            {actionError}
           </p>
+        )}
+        {notice && (
+          <p className="mb-4 text-sm text-slate-600" role="status">
+            {notice}
+          </p>
+        )}
+        <div className="template-grid">
+          {shown.map((card) => (
+            <TemplateCard
+              key={card.id}
+              card={card}
+              restoring={restoring.includes(card.id)}
+              onArchive={() => confirm(card)}
+              onRestore={() => void restore(card)}
+              onDelete={() => confirm(card)}
+              onRename={(title) => rename(card, title)}
+            />
+          ))}
+        </div>
+        {loading ? (
+          !shown.length && (
+            <p className="list-state" role="status">
+              Loading templates…
+            </p>
+          )
+        ) : (
+          !shown.length &&
+          !error && (
+            <div className="empty-drafts">
+              <FileText />
+              <h3>{showArchived ? "No archived templates" : "No templates yet"}</h3>
+              <p>
+                {showArchived
+                  ? "Templates you archive appear here, with their saved reports."
+                  : canEdit
+                    ? "Upload a PDF or Word form to start creating reports."
+                    : "An editor needs to create a template before reports appear here."}
+              </p>
+              {canEdit && !showArchived && (
+                <Button asChild>
+                  <a href="/templates/new">Create your first template</a>
+                </Button>
+              )}
+            </div>
+          )
         )}
       </section>
       <AlertDialog
-        open={!!pending}
+        open={confirming}
         onOpenChange={(open) => {
-          if (!open && !busy) setPending(null);
+          if (!open && !busy) setConfirming(false);
         }}
       >
         <AlertDialogContent>
@@ -323,6 +427,11 @@ export default function Home() {
               )}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {actionError && (
+            <p className="catalog-error" role="alert">
+              {actionError}
+            </p>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
             <Button
