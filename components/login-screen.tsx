@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { LockKeyhole, LoaderCircle } from "lucide-react";
 
 type Props = {
@@ -8,6 +9,20 @@ type Props = {
   callbackError: string;
   onRetry: () => void;
 };
+
+function SignInCheck() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSlow(true), 4000);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return (
+    <p className="login-loading" role="status">
+      <LoaderCircle className="spin shrink-0" size={18} aria-hidden="true" />
+      {slow ? "Still connecting. The service may be waking up, which can take a minute." : "Checking your sign-in…"}
+    </p>
+  );
+}
 
 export function LoginScreen({loading, forbidden, unavailable, loginUrl, callbackError, onRetry}: Props) {
   const denied = forbidden || callbackError === "not_approved";
@@ -22,7 +37,7 @@ export function LoginScreen({loading, forbidden, unavailable, loginUrl, callback
         <p className="login-eyebrow"><LockKeyhole size={13} aria-hidden="true" /> Private company workspace</p>
         <h1 id="login-heading">{title}</h1>
         {loading ? (
-          <p className="login-loading" role="status"><LoaderCircle className="spin" size={18} aria-hidden="true" /> Checking your sign-in…</p>
+          <SignInCheck />
         ) : (
           <>
             <p className="login-description">{denied

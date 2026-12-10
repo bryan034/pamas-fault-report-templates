@@ -25,10 +25,23 @@ export default function AccessPage() {
     [error, setError] = useState("");
   const [notice, setNotice] = useState(""),
     [busy, setBusy] = useState(false),
-    [removing, setRemoving] = useState<string | null>(null);
-  const load = () => templateJson<Users>("/api/access/users").then(setData);
+    [removing, setRemoving] = useState<string | null>(null),
+    [confirming, setConfirming] = useState(false),
+    [removeError, setRemoveError] = useState(""),
+    [loadError, setLoadError] = useState("");
+  const load = () =>
+    templateJson<Users>("/api/access/users").then(
+      (users) => {
+        setData(users);
+        setLoadError("");
+      },
+      (cause: unknown) =>
+        setLoadError(
+          cause instanceof Error ? cause.message : "Could not load access list",
+        ),
+    );
   useEffect(() => {
-    if (access.canManage) void load().catch((cause) => setError(cause.message));
+    if (access.canManage) void load();
   }, [access.canManage]);
   const save = async (grant: Grant) => {
     setBusy(true);
@@ -56,16 +69,18 @@ export default function AccessPage() {
   const remove = async () => {
     if (!removing) return;
     setBusy(true);
+    setRemoveError("");
     setError("");
+    setNotice("");
     try {
       await templateJson(`/api/access/users/${encodeURIComponent(removing)}`, {
         method: "DELETE",
       });
       await load();
-      setRemoving(null);
-      setNotice("Application access revoked. Documents have not been deleted.");
+      setConfirming(false);
+      setNotice(`Application access revoked for ${removing}. Documents have not been deleted.`);
     } catch (cause) {
-      setError(
+      setRemoveError(
         cause instanceof Error ? cause.message : "Could not revoke access",
       );
     } finally {
@@ -116,6 +131,7 @@ export default function AccessPage() {
                 Email
                 <Input
                   type="email"
+                  autoComplete="off"
                   required
                   maxLength={254}
                   value={address}
@@ -136,9 +152,27 @@ export default function AccessPage() {
                 </select>
               </label>
               <Button type="submit" disabled={busy}>
-                Grant access
+                {busy ? "Saving…" : "Grant access"}
               </Button>
             </form>
+            {error && (
+              <p className="catalog-error" role="alert">
+                {error}
+              </p>
+            )}
+            {notice && <p role="status">{notice}</p>}
+            {loadError ? (
+              <div className="catalog-error flex flex-wrap items-center justify-between gap-3" role="alert">
+                <span>{loadError}</span>
+                <Button size="sm" variant="outline" onClick={() => void load()}>
+                  Try again
+                </Button>
+              </div>
+            ) : !data ? (
+              <p>Loading people with access…</p>
+            ) : (
+              !data.users.length && <p>Only the owner has access so far.</p>
+            )}
             <div className="access-user-list">
               {data?.users.map((grant) => (
                 <div className="access-user-row" key={grant.email}>
@@ -160,26 +194,25 @@ export default function AccessPage() {
                   <Button
                     variant="outline"
                     disabled={busy}
-                    onClick={() => setRemoving(grant.email)}
+                    aria-label={`Remove access for ${grant.email}`}
+                    onClick={() => {
+                      setRemoving(grant.email);
+                      setRemoveError("");
+                      setConfirming(true);
+                    }}
                   >
                     Remove access
                   </Button>
                 </div>
               ))}
             </div>
-            {error && (
-              <p className="catalog-error" role="alert">
-                {error}
-              </p>
-            )}
-            {notice && <p role="status">{notice}</p>}
           </>
         )}
       </section>
       <AlertDialog
-        open={!!removing}
+        open={confirming}
         onOpenChange={(open) => {
-          if (!open && !busy) setRemoving(null);
+          if (!open && !busy) setConfirming(false);
         }}
       >
         <AlertDialogContent>
@@ -191,10 +224,15 @@ export default function AccessPage() {
               be revoked.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {removeError && (
+            <p className="catalog-error" role="alert">
+              {removeError}
+            </p>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
-            <Button disabled={busy} onClick={() => void remove()}>
-              Revoke access
+            <Button variant="destructive" disabled={busy} onClick={() => void remove()}>
+              {busy ? "Revoking…" : "Revoke access"}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -151,13 +151,22 @@ export class TemplateRequestError extends Error {
   }
 }
 
-export async function templateRequest(
-  path: string,
-  init?: RequestInit,
-): Promise<Response> {
-  let response: Response;
+const unavailableStatuses = [502, 503, 504];
+const wakeRetryDelays = [1500, 3000];
+
+function fallbackMessage(status: number): string {
+  if (unavailableStatuses.includes(status))
+    return "The service is starting up or temporarily unavailable. Wait a few seconds, then try again.";
+  if (status === 413)
+    return "The upload is too large for the server. Use smaller files and try again.";
+  if (status >= 500)
+    return `The service hit a problem (error ${status}). Try again, and contact your administrator if it continues.`;
+  return `Request failed (${status}). Reload the page and try again.`;
+}
+
+async function send(path: string, init?: RequestInit): Promise<Response> {
   try {
-    response = await fetch(`${templateApiBase()}${path}`, { ...init, credentials: "include" });
+    return await fetch(`${templateApiBase()}${path}`, { ...init, credentials: "include" });
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError")
       throw error;
@@ -167,9 +176,26 @@ export async function templateRequest(
         : "Cannot reach the template service. Check your connection and sign-in, then retry. For local development, check Docker Compose and port 8001.",
     );
   }
+}
+
+export async function templateRequest(
+  path: string,
+  init?: RequestInit,
+): Promise<Response> {
+  let response = await send(path, init);
+  // A sleeping cloud backend makes the gateway answer in plain text. Errors from
+  // the application itself are JSON and are reported immediately.
+  if ((init?.method ?? "GET").toUpperCase() === "GET") {
+    for (const delay of wakeRetryDelays) {
+      if (!unavailableStatuses.includes(response.status) ||
+          response.headers.get("Content-Type")?.includes("json")) break;
+      await new Promise((resolve) => window.setTimeout(resolve, delay));
+      response = await send(path, init);
+    }
+  }
   if (!response.ok) {
     if (response.status === 401)
-      throw new TemplateRequestError("Your sign-in session expired or is missing. Reload the page to sign in again.", 401);
+      throw new TemplateRequestError("Your sign-in session expired or is missing. Sign in again in a new tab, then retry here to keep unsaved changes.", 401);
     const problem = (await response.json().catch(() => null)) as {
       detail?: string | { msg: string }[];
     } | null;
@@ -178,8 +204,8 @@ export async function templateRequest(
       typeof detail === "string"
         ? detail
         : Array.isArray(detail)
-          ? detail.map((item: { msg: string }) => item.msg).join("; ")
-          : `Request failed (${response.status})`,
+          ? detail.map((item: { msg: string }) => item.msg.replace(/^Value error, /, "")).join("; ")
+          : fallbackMessage(response.status),
       response.status,
     );
   }
@@ -191,9 +217,14 @@ export async function templateJson<T>(
   init?: RequestInit,
 ): Promise<T> {
   const response = await templateRequest(path, init);
-  return response.status === 204
-    ? (undefined as T)
-    : (response.json() as Promise<T>);
+  if (response.status === 204) return undefined as T;
+  try {
+    return (await response.json()) as T;
+  } catch (error) {
+    if (error instanceof SyntaxError)
+      throw new Error("The service sent an unexpected response. Reload the page and try again.");
+    throw error;
+  }
 }
 
 export function reportPayload(

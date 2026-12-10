@@ -9,6 +9,7 @@ import {
   Search,
   Trash2,
   RotateCcw,
+  X,
 } from "lucide-react";
 import {
   AlertDialog,
@@ -55,13 +56,21 @@ export default function TemplateDraftLibrary({
     [to, setTo] = useState("");
   const [renaming, setRenaming] = useState<string | null>(null),
     [title, setTitle] = useState("");
+  const [renameError, setRenameError] = useState(""),
+    [savingName, setSavingName] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false),
+    [dialogError, setDialogError] = useState("");
   const [deleting, setDeleting] = useState<CustomDraftSummary | null>(null),
     [busy, setBusy] = useState(false);
   const [downloadTarget, setDownloadTarget] =
       useState<CustomDraftSummary | null>(null),
-    [downloading, setDownloading] = useState(false);
+    [downloading, setDownloading] = useState<"pdf" | "docx" | null>(null);
+  const [preparingBlank, setPreparingBlank] = useState<"pdf" | "docx" | null>(null);
+  const [downloadOpen, setDownloadOpen] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState(""),
-    [notice, setNotice] = useState("");
+    [notice, setNotice] = useState(""),
+    [problem, setProblem] = useState("");
   const base = `/api/templates/${templateId}`;
   const refreshDeleted = async () => {
     const result = await templateJson<{drafts: CustomDraftSummary[]}>(`${base}/deleted-drafts`);
@@ -91,10 +100,10 @@ export default function TemplateDraftLibrary({
     return () => {
       cancelled = true;
     };
-  }, [base, canEdit]);
+  }, [base, canEdit, attempt]);
   useEffect(() => {
     if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(""), 3000);
+    const timer = window.setTimeout(() => setNotice(""), 4000);
     return () => window.clearTimeout(timer);
   }, [notice]);
   const companies = useMemo(
@@ -102,6 +111,14 @@ export default function TemplateDraftLibrary({
       [...new Set([...drafts, ...deletedDrafts].map((draft) => draft.company).filter(Boolean))].sort(),
     [drafts, deletedDrafts],
   );
+  const companyFilter = companies.includes(company) ? company : "";
+  const filtering = !!(search || companyFilter || from || to);
+  const clearFilters = () => {
+    setSearch("");
+    setCompany("");
+    setFrom("");
+    setTo("");
+  };
   const shown = useMemo(
     () =>
       (showDeleted ? deletedDrafts : drafts).filter(
@@ -110,20 +127,43 @@ export default function TemplateDraftLibrary({
             `${draft.title} ${draft.company}`
               .toLowerCase()
               .includes(search.toLowerCase())) &&
-          (!company || draft.company === company) &&
+          (!companyFilter || draft.company === companyFilter) &&
           (!from || draft.report_date >= from) &&
           (!to || (!!draft.report_date && draft.report_date <= to)),
       ),
-    [drafts, deletedDrafts, showDeleted, search, company, from, to],
+    [drafts, deletedDrafts, showDeleted, search, companyFilter, from, to],
   );
-  const rename = async (id: string) => {
+  const report = (cause: unknown, action: string) => {
+    setNotice("");
+    setProblem(`${action} ${cause instanceof Error ? cause.message : "Try again."}`);
+  };
+  const succeed = (message: string) => {
+    setProblem("");
+    setNotice(message);
+  };
+  const closeRename = () => {
+    setRenaming(null);
+    setRenameError("");
+    const id = renaming;
+    window.requestAnimationFrame(() =>
+      document.querySelector<HTMLElement>(`[data-rename="${id}"]`)?.focus(),
+    );
+  };
+  const rename = async (draft: CustomDraftSummary) => {
+    if (savingName) return;
     if (!title.trim()) {
-      setNotice("A draft title is required.");
+      setRenameError("A draft title is required.");
       return;
     }
+    if (title.trim() === draft.title) {
+      closeRename();
+      return;
+    }
+    setSavingName(true);
+    setRenameError("");
     try {
       const updated = await templateJson<CustomDraftSummary>(
-        `${base}/drafts/${id}`,
+        `${base}/drafts/${draft.id}`,
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -131,29 +171,34 @@ export default function TemplateDraftLibrary({
         },
       );
       setDrafts((current) =>
-        current.map((draft) => (draft.id === id ? updated : draft)),
+        current.map((item) => (item.id === draft.id ? updated : item)),
       );
-      setRenaming(null);
-      setNotice("Draft renamed.");
+      closeRename();
+      succeed("Draft renamed.");
     } catch (cause) {
-      setNotice(
+      setRenameError(
         cause instanceof Error ? cause.message : "Could not rename draft",
       );
+    } finally {
+      setSavingName(false);
     }
   };
   const remove = async () => {
     if (!deleting) return;
     setBusy(true);
+    setDialogError("");
     try {
       await templateJson(`${base}/drafts/${deleting.id}`, { method: "DELETE" });
       setDrafts((current) =>
         current.filter((draft) => draft.id !== deleting.id),
       );
-      setDeleting(null);
-      setNotice("Draft moved to Recently Deleted. You can restore it for 30 days.");
-      await refreshDeleted();
+      setConfirmingDelete(false);
+      succeed("Draft moved to Recently Deleted. You can restore it for 30 days.");
+      await refreshDeleted().catch((cause) =>
+        report(cause, "The draft was deleted, but Recently Deleted could not refresh."),
+      );
     } catch (cause) {
-      setNotice(
+      setDialogError(
         cause instanceof Error ? cause.message : "Could not delete draft",
       );
     } finally {
@@ -166,14 +211,17 @@ export default function TemplateDraftLibrary({
       const restored = await templateJson<CustomDraftSummary>(`${base}/drafts/${draft.id}/restore`, {method: "POST"});
       setDeletedDrafts(current => current.filter(item => item.id !== draft.id));
       setDrafts(current => [restored, ...current.filter(item => item.id !== draft.id)]);
-      setNotice(`Restored “${draft.title}”. Open Your drafts to continue editing.`);
+      succeed(`Restored “${draft.title}”. Open Your drafts to continue editing.`);
     } catch (cause) {
-      setNotice(cause instanceof Error ? cause.message : "Could not restore draft");
+      report(cause, `Could not restore “${draft.title}”.`);
+      await refreshDeleted().catch(() => {});
     } finally {
       setBusy(false);
     }
   };
   const downloadBlank = async (format: "pdf" | "docx") => {
+    setPreparingBlank(format);
+    setProblem("");
     try {
       let current = template;
       if (current?.editor_kind === "native-docx") {
@@ -186,14 +234,17 @@ export default function TemplateDraftLibrary({
         `${current?.title || "template"}-blank.${format}`,
       );
     } catch (cause) {
-      setNotice(cause instanceof Error ? cause.message : "Download failed");
+      report(cause, "Could not download the blank template.");
+    } finally {
+      setPreparingBlank(null);
     }
   };
   const downloadDraft = async (
     draft: CustomDraftSummary,
     format: "pdf" | "docx",
   ) => {
-    setDownloading(true);
+    setDownloading(format);
+    setDialogError("");
     try {
       const response = await templateRequest(
         `${base}/drafts/${draft.id}/download?format=${format}`,
@@ -203,13 +254,13 @@ export default function TemplateDraftLibrary({
           .get("Content-Disposition")
           ?.match(/filename="([^"]+)"/)?.[1] || `${draft.title}.${format}`;
       downloadBlob(await response.blob(), filename);
-      setDownloadTarget(null);
+      setDownloadOpen(false);
     } catch (cause) {
-      setNotice(
+      setDialogError(
         cause instanceof Error ? cause.message : "Could not download draft",
       );
     } finally {
-      setDownloading(false);
+      setDownloading(null);
     }
   };
   const hasCompany =
@@ -241,28 +292,30 @@ export default function TemplateDraftLibrary({
         <div className="template-toolbar report-library-actions">
           {canEdit && <>
             <Button size="sm" aria-pressed={!showDeleted} variant={showDeleted ? "outline" : "default"} onClick={() => setShowDeleted(false)}>
-              Your drafts ({drafts.length})
+              Your drafts{template && ` (${drafts.length})`}
             </Button>
             <Button size="sm" aria-pressed={showDeleted} variant={showDeleted ? "default" : "outline"} onClick={() => {
               setShowDeleted(true);
-              void refreshDeleted().catch(cause => setNotice(cause.message || "Could not refresh Recently Deleted"));
+              void refreshDeleted().catch(cause => report(cause, "Could not refresh Recently Deleted."));
             }}>
-              <Trash2 size={15} /> Recently Deleted ({deletedDrafts.length})
+              <Trash2 size={15} /> Recently Deleted{template && ` (${deletedDrafts.length})`}
             </Button>
           </>}
           <Button
             variant="outline"
             size="sm"
+            disabled={!template || !!preparingBlank}
             onClick={() => void downloadBlank("pdf")}
           >
-            Download blank PDF
+            {preparingBlank === "pdf" ? "Preparing…" : "Download blank PDF"}
           </Button>
           <Button
             variant="outline"
             size="sm"
+            disabled={!template || !!preparingBlank}
             onClick={() => void downloadBlank("docx")}
           >
-            Download blank Word
+            {preparingBlank === "docx" ? "Preparing…" : "Download blank Word"}
           </Button>
           {canEdit && !template?.archived && (
             <>
@@ -302,7 +355,7 @@ export default function TemplateDraftLibrary({
             <label>
               <span>Company</span>
               <select
-                value={company}
+                value={companyFilter}
                 onChange={(event) => setCompany(event.target.value)}
               >
                 <option value="">All companies</option>
@@ -315,7 +368,7 @@ export default function TemplateDraftLibrary({
           {hasDate && (
             <>
               <label>
-                <span>jobs between</span>
+                <span>Job date from</span>
                 <Input
                   type="date"
                   value={from}
@@ -323,7 +376,7 @@ export default function TemplateDraftLibrary({
                 />
               </label>
               <label>
-                <span>and</span>
+                <span>Job date to</span>
                 <Input
                   type="date"
                   value={to}
@@ -334,22 +387,43 @@ export default function TemplateDraftLibrary({
           )}
         </div>
         {error ? (
-          <p className="catalog-error" role="alert">
-            {error}
-          </p>
+          <div className="catalog-error flex flex-wrap items-center justify-between gap-3" role="alert">
+            <span>{error}</span>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setError("");
+                setAttempt((value) => value + 1);
+              }}
+            >
+              Try again
+            </Button>
+          </div>
         ) : !template ? (
-          <p className="list-state">Loading drafts…</p>
+          <p className="list-state" role="status">Loading drafts…</p>
         ) : !shown.length ? (
           <div className="empty-drafts">
             <FilePlus2 />
             <h3>{(showDeleted ? deletedDrafts : drafts).length ? "No matching drafts" : showDeleted ? "No recently deleted drafts" : "No drafts yet"}</h3>
-            <p>{showDeleted ? "Deleted drafts appear here for up to 30 days." : "Create a report and give it a title before saving."}</p>
-            {canEdit && !showDeleted && !template.archived && (
-              <Button asChild>
-                <a href={`/templates/custom/${templateId}/new`}>
-                  Create report
-                </a>
-              </Button>
+            {filtering && (showDeleted ? deletedDrafts : drafts).length ? (
+              <>
+                <p>Try a different search, company or date range.</p>
+                <Button variant="outline" onClick={clearFilters}>
+                  Clear filters
+                </Button>
+              </>
+            ) : (
+              <>
+                <p>{showDeleted ? "Deleted drafts appear here for up to 30 days." : canEdit && !template.archived ? "Create a report and give it a title before saving." : "Saved reports for this template appear here."}</p>
+                {canEdit && !showDeleted && !template.archived && (
+                  <Button asChild>
+                    <a href={`/templates/custom/${templateId}/new`}>
+                      Create report
+                    </a>
+                  </Button>
+                )}
+              </>
             )}
           </div>
         ) : (
@@ -375,16 +449,29 @@ export default function TemplateDraftLibrary({
                     {renaming === draft.id ? (
                       <div className="rename-inline">
                         <Input
+                          aria-label={`New title for ${draft.title}`}
+                          autoFocus
+                          onFocus={(event) => event.target.select()}
                           value={title}
                           maxLength={100}
+                          readOnly={savingName}
                           onChange={(event) => setTitle(event.target.value)}
                           onKeyDown={(event) => {
-                            if (event.key === "Enter") void rename(draft.id);
-                            if (event.key === "Escape") setRenaming(null);
+                            if (event.key === "Enter") void rename(draft);
+                            if (event.key === "Escape" && !savingName) closeRename();
                           }}
                         />
-                        <Button size="sm" onClick={() => void rename(draft.id)}>
-                          Save
+                        <Button size="sm" disabled={savingName} onClick={() => void rename(draft)}>
+                          {savingName ? "Saving…" : "Save"}
+                        </Button>
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          aria-label="Cancel rename"
+                          disabled={savingName}
+                          onClick={closeRename}
+                        >
+                          <X size={16} />
                         </Button>
                       </div>
                     ) : (
@@ -396,7 +483,10 @@ export default function TemplateDraftLibrary({
                               variant="ghost"
                               size="icon"
                               aria-label={`Rename ${draft.title}`}
+                              title="Rename"
+                              data-rename={draft.id}
                               onClick={() => {
+                                setRenameError("");
                                 setRenaming(draft.id);
                                 setTitle(draft.title);
                               }}
@@ -408,7 +498,12 @@ export default function TemplateDraftLibrary({
                             variant="ghost"
                             size="icon"
                             aria-label={`Download ${draft.title}`}
-                            onClick={() => setDownloadTarget(draft)}
+                            title="Download"
+                            onClick={() => {
+                              setDialogError("");
+                              setDownloadTarget(draft);
+                              setDownloadOpen(true);
+                            }}
                           >
                             <Download size={16} />
                           </Button>
@@ -416,6 +511,9 @@ export default function TemplateDraftLibrary({
                       </>
                     )}
                   </div>
+                  {renaming === draft.id && renameError && (
+                    <p className="catalog-error" role="alert">{renameError}</p>
+                  )}
                   {draft.company && <p>{draft.company}</p>}
                   <time dateTime={draft.created_at}>
                     Created {new Date(draft.created_at).toLocaleString()}
@@ -442,7 +540,12 @@ export default function TemplateDraftLibrary({
                         size="icon"
                         className="delete-draft"
                         aria-label={`Delete ${draft.title}`}
-                        onClick={() => setDeleting(draft)}
+                        title="Delete"
+                        onClick={() => {
+                          setDialogError("");
+                          setDeleting(draft);
+                          setConfirmingDelete(true);
+                        }}
                       >
                         <Trash2 size={16} />
                       </Button>
@@ -454,15 +557,22 @@ export default function TemplateDraftLibrary({
           </div>
         )}
       </section>
-      {notice && (
+      {problem ? (
+        <div className="feedback-toast" role="alert">
+          <p>{problem}</p>
+          <Button className="mt-3" size="sm" variant="outline" onClick={() => setProblem("")}>
+            Dismiss
+          </Button>
+        </div>
+      ) : notice && (
         <div className="feedback-toast" role="status">
           {notice}
         </div>
       )}
       <Dialog
-        open={!!downloadTarget}
+        open={downloadOpen}
         onOpenChange={(open) => {
-          if (!open && !downloading) setDownloadTarget(null);
+          if (!open && !downloading) setDownloadOpen(false);
         }}
       >
         <DialogContent>
@@ -472,37 +582,47 @@ export default function TemplateDraftLibrary({
               Download “{downloadTarget?.title}” as a PDF or Word document.
             </DialogDescription>
           </DialogHeader>
+          {downloading && (
+            <p className="list-state text-sm" role="status">
+              Preparing your document. This can take a moment.
+            </p>
+          )}
+          {dialogError && (
+            <p className="catalog-error" role="alert">
+              {dialogError}
+            </p>
+          )}
           <DialogFooter>
             <Button
               variant="outline"
-              disabled={downloading}
-              onClick={() => setDownloadTarget(null)}
+              disabled={!!downloading}
+              onClick={() => setDownloadOpen(false)}
             >
               Cancel
             </Button>
             <Button
-              disabled={downloading}
+              disabled={!!downloading}
               onClick={() => {
                 if (downloadTarget) void downloadDraft(downloadTarget, "pdf");
               }}
             >
-              Download PDF
+              {downloading === "pdf" ? "Preparing…" : "Download PDF"}
             </Button>
             <Button
-              disabled={downloading}
+              disabled={!!downloading}
               onClick={() => {
                 if (downloadTarget) void downloadDraft(downloadTarget, "docx");
               }}
             >
-              Download Word
+              {downloading === "docx" ? "Preparing…" : "Download Word"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
       <AlertDialog
-        open={!!deleting}
+        open={confirmingDelete}
         onOpenChange={(open) => {
-          if (!open && !busy) setDeleting(null);
+          if (!open && !busy) setConfirmingDelete(false);
         }}
       >
         <AlertDialogContent>
@@ -513,10 +633,15 @@ export default function TemplateDraftLibrary({
               restore it for 30 days before it is permanently deleted.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {dialogError && (
+            <p className="catalog-error" role="alert">
+              {dialogError}
+            </p>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
             <Button disabled={busy} onClick={() => void remove()}>
-              Delete draft
+              {busy ? "Deleting…" : "Delete draft"}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

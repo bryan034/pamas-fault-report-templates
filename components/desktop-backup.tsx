@@ -23,29 +23,35 @@ const describe = (value: string | null | undefined) =>
 
 export function DesktopBackup() {
   const [lastBackupAt, setLastBackupAt] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"backup" | "restore" | null>(null);
   const [problem, setProblem] = useState("");
 
   useEffect(() => {
-    void window.reportFormatterDesktop?.lastBackupAt().then(setLastBackupAt);
+    window.reportFormatterDesktop?.lastBackupAt().then(setLastBackupAt)
+      .catch(() => setProblem("Could not read the last backup date."));
   }, []);
 
   async function run(action: "backup" | "restore") {
     const bridge = window.reportFormatterDesktop;
     if (!bridge) return;
-    setBusy(true);
+    setBusy(action);
     setProblem("");
-    const outcome = await bridge[action]();
-    setBusy(false);
-    if (outcome.status === "failed") setProblem(outcome.message || "That did not work. Please try again.");
-    if (outcome.status === "saved") setLastBackupAt(outcome.lastBackupAt ?? null);
+    try {
+      const outcome = await bridge[action]();
+      if (outcome.status === "failed") setProblem(outcome.message || "That did not work. Please try again.");
+      if (outcome.status === "saved") setLastBackupAt(outcome.lastBackupAt ?? null);
+    } catch {
+      setProblem(`The ${action} did not finish. Close PAMAS, open it again and retry.`);
+    } finally {
+      setBusy(null);
+    }
   }
 
   return (
     <>
       <span role={problem ? "alert" : undefined}>{problem || describe(lastBackupAt)}</span>
-      <button type="button" disabled={busy} onClick={() => void run("backup")}>{busy ? "Working…" : "Back up"}</button>
-      <button type="button" disabled={busy} onClick={() => void run("restore")}>Restore</button>
+      <button type="button" disabled={!!busy} onClick={() => void run("backup")}>{busy === "backup" ? "Backing up…" : "Back up"}</button>
+      <button type="button" disabled={!!busy} onClick={() => void run("restore")}>{busy === "restore" ? "Restoring…" : "Restore"}</button>
     </>
   );
 }
