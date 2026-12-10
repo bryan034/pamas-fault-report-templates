@@ -11,6 +11,8 @@ from sqlalchemy.pool import StaticPool
 
 from app import migrations, template_database
 
+SIGN_IN_TABLES = {"application_users", "application_login_attempts", "application_sessions"}
+
 
 def database(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
@@ -71,14 +73,50 @@ def test_incompatible_schema_is_not_silently_stamped(monkeypatch):
         engine.dispose()
 
 
+def sign_in_schema(connection):
+    inspector = inspect(connection)
+    return {table: (
+        [(column["name"], str(column["type"]), column["nullable"]) for column in inspector.get_columns(table)],
+        inspector.get_pk_constraint(table)["constrained_columns"],
+        sorted((index["name"], index["column_names"]) for index in inspector.get_indexes(table)),
+    ) for table in SIGN_IN_TABLES}
+
+
+def test_sign_in_tables_are_dropped_without_touching_documents(monkeypatch):
+    engine = database(monkeypatch)
+    config = migrations.configuration()
+    try:
+        with engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.upgrade(config, "0001_template_schema")
+            original = sign_in_schema(connection)
+            connection.execute(text("INSERT INTO templates (id,title,definition,source_pdf,blank_pdf,thumbnail,created_at) VALUES ('kept','Keep this','{}',X'25504446',X'25504446',X'01','2026-10-22')"))
+            connection.execute(text("INSERT INTO application_users VALUES ('a@example.com','viewer','b@example.com','2026-10-22')"))
+            connection.execute(text("INSERT INTO application_sessions VALUES ('hash','subject','a@example.com','2026-10-22')"))
+            connection.execute(text("INSERT INTO application_login_attempts VALUES ('state','browser','nonce','verifier','2026-10-22')"))
+        migrations.upgrade_database()
+        migrations.check_database()
+        with engine.begin() as connection:
+            assert not SIGN_IN_TABLES & set(inspect(connection).get_table_names())
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0001_template_schema")
+            assert sign_in_schema(connection) == original
+        migrations.upgrade_database()
+        with engine.connect() as connection:
+            assert not SIGN_IN_TABLES & set(inspect(connection).get_table_names())
+            assert connection.execute(text("SELECT title FROM templates")).scalar_one() == "Keep this"
+    finally:
+        engine.dispose()
+
+
 def test_initial_downgrade_refuses_to_delete_document_data(monkeypatch):
     engine = database(monkeypatch)
     try:
         migrations.upgrade_database()
         config = migrations.configuration()
-        with engine.begin() as connection:
-            config.attributes["connection"] = connection
-            with pytest.raises(RuntimeError, match="cannot be dropped"):
+        with pytest.raises(RuntimeError, match="cannot be dropped"):
+            with engine.begin() as connection:
+                config.attributes["connection"] = connection
                 command.downgrade(config, "base")
         assert "templates" in inspect(engine).get_table_names()
         migrations.check_database()
@@ -95,8 +133,8 @@ def test_postgres_private_schema_adoption_and_concurrent_upgrades(api):
     schema = engine.get_execution_options()["schema_translate_map"][None]
     with engine.begin() as connection:
         connection.execute(text(f'DROP TABLE "{schema}".alembic_version'))
-        connection.execute(template_database.ApplicationUser.__table__.insert().values(
-            email="keep@example.com", role="viewer", updated_by="owner@example.com"))
+        connection.execute(template_database.WordConversionSource.__table__.insert().values(
+            id="keep", payload=b"docx", expires_at=template_database.now()))
     with ThreadPoolExecutor(max_workers=2) as executor:
         list(executor.map(lambda _: migrations.upgrade_database(), range(2)))
     migrations.check_database()
@@ -105,5 +143,6 @@ def test_postgres_private_schema_adoption_and_concurrent_upgrades(api):
         config.attributes["connection"] = connection
         command.check(config)
     with engine.connect() as connection:
-        assert connection.execute(text(f'SELECT version_num FROM "{schema}".alembic_version')).scalars().all() == ["0001_template_schema"]
-        assert connection.execute(template_database.ApplicationUser.__table__.select()).one().email == "keep@example.com"
+        assert connection.execute(text(f'SELECT version_num FROM "{schema}".alembic_version')).scalars().all() == ["0002_remove_sign_in"]
+        assert connection.execute(template_database.WordConversionSource.__table__.select()).one().id == "keep"
+        assert not SIGN_IN_TABLES & set(inspect(connection).get_table_names(schema=schema))

@@ -4,15 +4,13 @@ import base64
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from io import BytesIO
-from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pdfplumber
 import pypdfium2 as pdfium
 import pytest
-from fastapi import HTTPException
 from lxml import etree
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
@@ -21,7 +19,7 @@ from reportlab.pdfgen import canvas
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
-from app import desktop, google_auth, onlyoffice, template_main
+from app import desktop, onlyoffice, template_main
 from app.template_database import Draft, DraftImage, Template, WordDocument, engine
 from app.template_models import TemplateDefinition, TemplateReport, resolved_values
 from app.template_pdf import analyze_pdf, clean_pdf, generate_field_layers, generate_pdf
@@ -95,7 +93,7 @@ def native_word_draft(api):
 
 @pytest.mark.parametrize("error,status", [(ConverterUnavailable("LibreOffice was not found"), 503),
                                           (ValueError("Word conversion timed out"), 422)])
-def test_word_conversion_failure_is_not_reported_as_access_misconfiguration(api, monkeypatch, error, status):
+def test_word_conversion_failure_reports_its_own_message(api, monkeypatch, error, status):
     url = native_word_draft(api)
 
     def fail(_payload):
@@ -408,30 +406,6 @@ def test_listing_templates_and_drafts_does_not_query_per_row(api):
     assert [count(url) for url in urls] == before
 
 
-def test_session_expiry_respects_the_database_timezone(monkeypatch):
-    expired = datetime.now(timezone(timedelta(hours=8))) - timedelta(minutes=1)
-    row = SimpleNamespace(expires_at=expired, email="a@example.com")
-
-    class Rows:
-        def __init__(self, _engine):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            pass
-
-        def get(self, *_args):
-            return row
-
-    monkeypatch.setattr(google_auth, "Session", Rows)
-    monkeypatch.setattr(google_auth, "engine", lambda: None)
-    with pytest.raises(HTTPException) as raised:
-        google_auth.session_identity(SimpleNamespace(cookies={google_auth.SESSION_COOKIE: "token"}))
-    assert raised.value.status_code == 401
-
-
 def test_backup_can_be_restored_over_a_damaged_database(monkeypatch, tmp_path):
     data = tmp_path / "data"
     data.mkdir()
@@ -444,10 +418,3 @@ def test_backup_can_be_restored_over_a_damaged_database(monkeypatch, tmp_path):
     assert titles(database) == ["Restored"]
     kept = list((data / desktop.SAFETY_FOLDER).glob("*.damaged"))
     assert [path.read_bytes() for path in kept] == [b"damaged" * 500]
-
-
-def test_misconfigured_access_mode_still_explains_itself(api, monkeypatch):
-    monkeypatch.setenv("TEMPLATE_ACCESS_MODE", "bogus")
-    for url in ("/api/auth/config", "/api/templates"):
-        response = api.get(url)
-        assert (response.status_code, response.json()["detail"]) == (503, "Application access is not configured")

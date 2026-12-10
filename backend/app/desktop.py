@@ -231,11 +231,8 @@ def main():
         raise SystemExit("TEMPLATE_DESKTOP_TOKEN must contain at least 32 characters")
 
     database = prepare_database(arguments.data_dir, arguments.seed)
-    # template_main reads these while importing, so they must be set first.
     os.environ.update(
         TEMPLATE_DATABASE_URL=URL.create("sqlite+pysqlite", database=str(database)).render_as_string(),
-        TEMPLATE_ENVIRONMENT="local",
-        TEMPLATE_ACCESS_MODE="local",
         TEMPLATE_MIGRATE_ON_START="true",
         WORD_CONVERSION_ENGINE="libreoffice",
     )

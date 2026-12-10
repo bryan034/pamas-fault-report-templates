@@ -104,15 +104,6 @@ def test_source_links_are_document_specific_and_expire(converter):
     assert api.get(path, params={"token": token()}).status_code == 404
 
 
-def test_only_signed_source_get_bypasses_cloud_transport_check(converter, monkeypatch):
-    api, _ = converter
-    monkeypatch.setattr(template_main, "is_cloud", lambda: True)
-    monkeypatch.setenv("TEMPLATE_SERVICE_TOKEN", "transport-secret-that-is-at-least-32-characters")
-    assert api.get("/api/word-conversion/12345678-1234-1234-1234-123456789012/source?token=bad").status_code == 401
-    assert api.post("/api/word-conversion/12345678-1234-1234-1234-123456789012/source").status_code == 401
-    assert api.get("/api/templates").status_code == 401
-
-
 def test_recover_native_trial_template_without_overwriting_original(converter):
     api, _ = converter
     with Session(engine()) as db:
@@ -145,9 +136,9 @@ def test_word_pattern_colours_do_not_break_overlay_detection(paint):
 
 def test_signed_conversion_query_is_redacted_from_access_logs():
     import logging
-    from app.google_auth import AuthAccessLogFilter
+    from app.onlyoffice import ConversionLinkLogFilter
     record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, "%s %s %s %s %s",
                                ("127.0.0.1", "GET", "/api/word-conversion/id/source?token=private", "1.1", 200), None)
-    AuthAccessLogFilter().filter(record)
+    ConversionLinkLogFilter().filter(record)
     assert record.args[2] == "/api/word-conversion/id/source"
     assert "private" not in record.getMessage()

@@ -9,12 +9,11 @@ import re
 import unicodedata
 from typing import Literal
 from urllib.parse import quote
-from secrets import compare_digest
 from contextlib import asynccontextmanager, suppress
 from io import BytesIO
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, Query, Request
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, JSONResponse
 from PIL import Image, UnidentifiedImageError
@@ -44,13 +43,10 @@ from .table_detection import ScannedLayout, refine_table_layout
 from .report_configuration import FutureConfiguration
 from . import template_versions as versions
 from . import preview_assets
-from .deployment import is_cloud, validate_environment
 from .migrations import upgrade_database, check_database
 from .word_conversion import docx_to_pdf, ConverterUnavailable, DOCX_MIME
 from .template_word import generate_docx
-from . import application_access as access
 from . import draft_trash
-from . import google_auth
 from . import onlyoffice
 
 
@@ -70,8 +66,6 @@ async def cleanup_deleted_drafts():
 
 @asynccontextmanager
 async def lifespan(_app):
-    validate_environment()
-    access.validate_settings()
     if os.environ.get("TEMPLATE_MIGRATE_ON_START", "true").lower() == "true":
         upgrade_database()
     else:
@@ -90,58 +84,13 @@ async def lifespan(_app):
             await cleanup
 
 
-app = FastAPI(
-    title="Shared PDF Template Service",
-    lifespan=lifespan,
-    docs_url=None if is_cloud() or os.environ.get("TEMPLATE_ACCESS_MODE") == "google" else "/docs",
-    redoc_url=None if is_cloud() or os.environ.get("TEMPLATE_ACCESS_MODE") == "google" else "/redoc",
-    openapi_url=None if is_cloud() or os.environ.get("TEMPLATE_ACCESS_MODE") == "google" else "/openapi.json",
-)
-app.include_router(access.router)
-app.include_router(google_auth.router)
+app = FastAPI(title="Shared PDF Template Service", lifespan=lifespan)
 app.include_router(onlyoffice.router)
 
 
-@app.middleware("http")
-async def cloud_service_auth(request, call_next):
-    # Only the headless converter's expiring source GET uses a signed link
-    # rather than a browser session. No native-editor callbacks are exposed.
-    word_bridge = onlyoffice.bridge_request(request)
-    if is_cloud() and not word_bridge:
-        expected = os.environ.get("TEMPLATE_SERVICE_TOKEN", "")
-        supplied = request.headers.get("X-Template-Service-Token", "")
-        if len(expected) < 32 or not compare_digest(supplied.encode(), expected.encode()):
-            return JSONResponse({"detail": "Service authentication required"}, status_code=401, headers={"Cache-Control": "no-store"})
-    try:
-        if not word_bridge and request.url.path not in {"/api/health", *google_auth.PUBLIC_PATHS} and request.method != "OPTIONS":
-            user = await run_in_threadpool(access.identity, request)
-            request.state.application_user = user
-            if access.protected() and request.method not in {"GET", "HEAD", "OPTIONS"}:
-                if user["role"] == "viewer":
-                    raise HTTPException(403, "Viewers cannot change templates or reports")
-                origin = request.headers.get("Origin")
-                if request.headers.get("Sec-Fetch-Site") == "cross-site" or origin != google_auth.public_origin():
-                    raise HTTPException(403, "Cross-site writes are not allowed")
-        elif request.url.path in google_auth.PUBLIC_PATHS:
-            access.validate_settings()
-    except HTTPException as error:
-        response = JSONResponse({"detail": error.detail}, status_code=error.status_code)
-    except ValueError:
-        response = JSONResponse({"detail": "Application access is not configured"}, status_code=503)
-    else:
-        response = await call_next(request)
-    if os.environ.get("TEMPLATE_ACCESS_MODE") == "google" or is_cloud():
-        response.headers["Cache-Control"] = "private, no-store"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "no-referrer"
-    return response
-
-
-# CORS wraps authentication too, so localhost clients can read 401/403 responses.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[os.environ["TEMPLATE_PUBLIC_ORIGIN"]] if os.environ.get("TEMPLATE_ACCESS_MODE") == "google" and os.environ.get("TEMPLATE_PUBLIC_ORIGIN") else [],
-    allow_origin_regex=None if is_cloud() or os.environ.get("TEMPLATE_ACCESS_MODE") == "google" else r"^https?://(localhost|127\.0\.0\.1|0\.0\.0\.0|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$",
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|0\.0\.0\.0|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Content-Type"],
@@ -861,9 +810,7 @@ def drafts(template_id: str, db: Session = Depends(get_db)):
 
 
 @app.get("/api/templates/{template_id}/deleted-drafts")
-def deleted_drafts(template_id: str, request: Request, db: Session = Depends(get_db)):
-    if request.state.application_user["role"] not in {"owner", "editor"}:
-        raise HTTPException(403, "Editor access is required to view Recently Deleted")
+def deleted_drafts(template_id: str, db: Session = Depends(get_db)):
     template = template_or_404(db, template_id)
     draft_trash.purge_expired(db, template_id=template_id)
     rows = db.execute(
