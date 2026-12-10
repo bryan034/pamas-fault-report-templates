@@ -1,6 +1,27 @@
 import type { Definition, TemplateReport } from "./template-api";
 
 type CalculationProblem = { message: string; fieldIds: string[] };
+
+const decimal = /^\s*[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?\s*$/;
+
+/** Mistakes the template service would reject, phrased so the user can fix them. */
+export function templateProblems(definition: Definition): CalculationProblem[] {
+  const problems: CalculationProblem[] = [];
+  for (const field of definition.fields) {
+    if (!field.label)
+      problems.push({ message: "A field has no label. Enter a field label.", fieldIds: [field.id] });
+    const value = field.default_value;
+    if (
+      field.kind === "number" && typeof value === "string" && value && value !== "-" &&
+      !(decimal.test(value) && Number.isFinite(Number(value)))
+    )
+      problems.push({
+        message: `${field.label || "Number field"}: the default value must be a number, such as 12.5.`,
+        fieldIds: [field.id],
+      });
+  }
+  return [...problems, ...calculationProblems(definition)];
+}
 export function calculationProblems(
   definition: Definition,
   values?: TemplateReport["values"],
@@ -29,7 +50,8 @@ export function calculationProblems(
       refs.some((id) => values[id] === undefined || values[id] === "" || values[id] === "-")
     )
       continue;
-    const numbers = refs.map((id) => Number(values[id]));
+    // Number() reads blank text as zero; the template service rejects it.
+    const numbers = refs.map((id) => String(values[id]).trim() ? Number(values[id]) : NaN);
     if (numbers.some((n) => !Number.isFinite(n))) {
       problems.push({
         message: `${field.label}: check ${refs.map((id) => fields.get(id)!.label).join(", ")} — values must be finite numbers.`,

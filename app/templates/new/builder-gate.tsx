@@ -11,9 +11,11 @@ export default function BuilderGate({ templateId }: { templateId?: string }) {
   if (access.loading) return <p className="list-state">Checking access…</p>;
   if (!access.canEdit)
     return (
-      <p role="alert" className="list-state">
-        {access.error || "Editor access is required to edit templates."}
-      </p>
+      <div className="list-state">
+        <p role="alert">{access.error || "Editor access is required to edit templates."}</p>
+        {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- Full navigation avoids this project's Vinext Link runtime mismatch. */}
+        <a className="back-link" href="/">Back to template library</a>
+      </div>
     );
   return templateId ? <TemplateEngineGate templateId={templateId} editTemplate><Builder templateId={templateId} /></TemplateEngineGate> : <Builder />;
 }
