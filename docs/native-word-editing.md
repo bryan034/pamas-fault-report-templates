@@ -7,7 +7,7 @@ exports and layout limits.
 
 Saved documents are preserved across upgrades. Where a stored Word template
 requires conversion to the current field-box representation, open it in the
-editor to create an overlay revision while retaining its original bytes/revision.
+editor to create an overlay revision that retains its original bytes.
 Documents with saved Word drafts require an explicit backup/migration first;
 they are not silently flattened. Existing overlay drafts retain their pinned
 layout. This compatibility path remains because it protects saved data.

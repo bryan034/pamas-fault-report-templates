@@ -33,6 +33,8 @@ Backups are not encrypted.
    links. Sample readings and trial-report values are not saved as defaults.
 4. Try the report flow, then save the template. Template edits create immutable
    revisions; existing drafts keep their original definition and background.
+   A new revision replaces the previous copy unless a saved or recently deleted
+   report still uses it.
 5. Fill reports using sidebar/inline controls, add photos and annotations, and
    save a titled draft. Download PDF or Word from the editor or saved draft card.
    Font sizes use fixed dropdown choices; report text that does not fit its box

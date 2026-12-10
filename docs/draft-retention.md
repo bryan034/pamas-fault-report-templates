@@ -33,7 +33,9 @@ docker compose up --build -d template-service web
   and when an active/deleted draft list is loaded for that template.
 - Cleanup removes the draft's uploaded image rows, revision binding, trash
   marker and draft row. Shared template revisions/source files stay available
-  for other reports. Cleanup locks rows and deletes in bounded batches.
+  for other reports. A superseded revision no report uses any more is removed
+  at the next template save or backend startup. Cleanup locks rows and deletes
+  in bounded batches.
 
 A closed app or stopped backend cannot run background cleanup. Physical removal
 then happens at the next startup/list request (or the next hourly sweep), not

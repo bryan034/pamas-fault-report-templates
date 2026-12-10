@@ -47,7 +47,7 @@ build them in a public CI job.
 
 `npm run seed` copies the Compose database volume to a throwaway volume, reads from
 that copy and deletes it, so saved data is only ever mounted read-only. It includes
-active templates with their revision history and leaves out archived templates,
+each active template's current revision and leaves out archived templates,
 draft reports and photos.
 
 Bundled templates are copied only when a computer has no database. Installing an
