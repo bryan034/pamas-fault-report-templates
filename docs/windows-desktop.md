@@ -4,14 +4,14 @@ A self-contained Windows installer that needs no Docker, internet, account or
 administrator rights. It installs per user, adds a desktop icon, and keeps all data
 on that computer.
 
-| Part | Web/Compose | Desktop |
+| Part | Compose (development) | Desktop |
 | --- | --- | --- |
 | Window | Browser | Electron (`desktop/main.cjs`) |
 | Interface | Vinext | Same components, static build (`desktop/web/`) |
 | Backend | FastAPI | Same app, plus `backend/app/desktop.py`, on a random loopback port |
 | Database | PostgreSQL | One SQLite file, same SQLAlchemy models and Alembic migrations |
 | Word import | ONLYOFFICE | Bundled LibreOffice; pagination can differ from ONLYOFFICE |
-| Access | Google or local | Local, with a per-launch token that Electron adds to each request |
+| API access | Loopback ports only | Loopback, plus a per-launch token that Electron adds to each request |
 
 New pages must be added to both `app/` and the route table in `desktop/web/main.tsx`.
 
@@ -26,7 +26,15 @@ npm ci                        # At the repository root.
 cd desktop
 npm ci
 npm run seed                  # Copy the current active templates into the build.
-npm run build:windows         # Writes desktop/dist/Report-Formatter-Setup-<version>.exe
+npm run build:windows         # Writes desktop/dist/PAMAS-Setup-<version>.exe
+```
+
+To run the desktop app on the build computer, use these from the repository root
+after both `npm ci` commands and `uv sync` in `backend/`:
+
+```sh
+npm run desktop:web           # Build the static interface only.
+npm run desktop:start         # Build it and open the Electron app.
 ```
 
 Increase `version` in `desktop/package.json` before building an update.
@@ -40,7 +48,7 @@ build them in a public CI job.
 `npm run seed` copies the Compose database volume to a throwaway volume, reads from
 that copy and deletes it, so saved data is only ever mounted read-only. It includes
 active templates with their revision history and leaves out archived templates,
-draft reports, photos and sign-in records.
+draft reports and photos.
 
 Bundled templates are copied only when a computer has no database. Installing an
 update never overwrites the user's data, so templates added in a later build reach
@@ -71,9 +79,9 @@ signing certificate removes or reduces this warning; set `CSC_LINK` and
 ## Verify a build
 
 ```sh
-cd backend && uv run --frozen python -m pytest tests/test_desktop.py
-cd .. && (cd desktop && npm run web)
-npx playwright test --config desktop/tests/playwright.config.ts
+(cd backend && uv run --frozen python -m pytest tests/test_desktop.py)
+npm run desktop:web
+npm run test:desktop
 ```
 
 The Playwright run drives the real Electron shell and backend on the build computer

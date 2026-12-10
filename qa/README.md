@@ -7,15 +7,18 @@ npx tsc --noEmit --incremental false
 npm run test:ocr
 npm run test:entry
 npm run test:ids
-npm run test:deployment
-npm run test:access
+npm run test:api
 npm run test:devdocker
-npm run test:quick
 node --experimental-strip-types --test tests/template-editing.test.mjs
 npm run test:templates
 npm run build
-cd backend && uv run python -m pytest -q
+(cd backend && uv run python -m pytest -q)
+npm run desktop:web
+npm run test:desktop
 ```
+
+The desktop checks need `npm ci` in `desktop/`; see
+[Windows desktop app](../docs/windows-desktop.md#verify-a-build).
 
 Playwright starts an isolated SQLite API and browser server. Backend tests use
 SQLite by default; set `QA_POSTGRES_URL` only to a disposable PostgreSQL database
@@ -23,9 +26,8 @@ to verify private-schema migrations and PostgreSQL behaviour. Each test schema
 is isolated and removed afterwards. Real Word conversion requires the optional
 converter fixture; see `docs/word-templates.md`.
 
-Expected failures and skipped provider tests must be reported separately. Offline
-tests do not establish live Google sign-in, Cloudflare container routing, DNS,
-conversion fidelity, capacity, or backup restoration.
+Expected failures and skipped optional tests must be reported separately. These
+checks do not establish behaviour on Windows or Word conversion fidelity.
 
 ## Cleanup verification — 22 October 2026
 

@@ -7,11 +7,6 @@ const isCodexSeatbeltSandbox = process.env.CODEX_SANDBOX === "seatbelt";
 const managedLinux = readExecutionProfile() === "managed-linux";
 const usePolling = isCodexSeatbeltSandbox || process.env.DEV_USE_POLLING === "true";
 const devHosts = managedLinux ? ["terminal.local"] : [];
-if (process.env.DEV_PUBLIC_ORIGIN) {
-  devHosts.push(new URL(process.env.DEV_PUBLIC_ORIGIN).hostname);
-  // Temporary testing URLs are allocated only after the web service starts.
-  devHosts.push(".trycloudflare.com");
-}
 
 export default defineConfig(async () => { //export default makes this the file's main exported value
   // Use Miniflare's local Request.cf placeholder unless fetching is requested.

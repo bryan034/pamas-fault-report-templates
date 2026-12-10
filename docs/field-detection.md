@@ -16,7 +16,7 @@ pixels are retained separately for border/column detection. Source documents are
 not rewritten. Photo-region reading is a separate OCR path and is unchanged.
 
 The scanner sends recognised words, page coordinates, candidate cells and shaded
-regions to the application's authenticated Python layout endpoint. This shares
+regions to the application's own Python layout endpoint. This shares
 table semantics with digital-PDF analysis. No LLM or external OCR API is called;
 the recognised layout travels to this app's backend, not a third-party AI service.
 
@@ -83,22 +83,19 @@ last BX workflow. Existing named crop extraction remains available for other dat
 
 ## Report text sizing
 
-Report text keeps its template font size unless a report font override is selected.
-Input boxes grow to fit that size in the preview, PDF and Word export; text is never
-shrunk to fit a small box. Boxes stay within the page, and text wraps when needed.
-If the text cannot fit on the entire page at that size, shorten it or choose a
-smaller font.
+Report text uses its template font size, or the selected report override, while it
+fits the field. Otherwise it shrinks to fit in the preview, PDF and Word export;
+field geometry and the saved size are unchanged. Lines do not wrap automatically:
+Ctrl/Cmd+Enter or Shift+Enter adds a line break.
 
 Report text begins at the top of a field and flows downward with a one-point
-inset. In template editing, non-image field labels/defaults display at their
-configured point size with equal padding and are centered on both axes. Input
-boxes expand horizontally and vertically to contain that text; attached covers
-retain their independently chosen bounds. Existing covers also retain their size
-when an input is resized, moved or copied. Moving an input detaches its cover,
-leaving the cover fixed at the original location. Detached covers are independently
-selectable and remain even if that input is later deleted;
-newly drawn fields initially cover the area drawn by the user. Image fields keep
-their original dimensions and ordinary centered labels.
+inset. In template editing, non-image field labels/defaults are centered and
+shrink inside the user-defined input box; enlarging the box restores text up to
+the configured size. Covers retain their own bounds when an input is resized,
+moved or copied. Moving an input detaches its cover, leaving the cover fixed at the
+original location. Detached covers are independently selectable and remain even if
+that input is later deleted; newly drawn fields initially cover the area drawn by
+the user. Image fields keep their original dimensions and ordinary centered labels.
 
 Report creation and draft editing support Undo/Redo buttons, Ctrl/Cmd+Z,
 Ctrl/Cmd+Shift+Z and Ctrl+Y. Up to 100 changes are retained for the open session,

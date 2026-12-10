@@ -40,10 +40,10 @@ test("the development target does not build bundles, while built preview retains
   assert.doesNotMatch(read("backend/Dockerfile"), /--reload/);
 });
 
-test("dev routing and polling support mounted sources and testing-tunnel HMR", () => {
-  const vite = read("vite.config.ts"), nginx = read("deploy/quick-test/nginx.conf");
+test("dev routing and polling support mounted sources and gateway HMR", () => {
+  const vite = read("vite.config.ts"), nginx = read("deploy/onlyoffice/nginx.conf");
   assert.match(vite, /DEV_USE_POLLING/);
   assert.match(vite, /TEMPLATE_DEV_API_PROXY/);
   assert.match(nginx, /proxy_set_header Upgrade \$http_upgrade/);
-  assert.match(nginx, /proxy_set_header Connection \$report_connection_upgrade/);
+  assert.match(nginx, /proxy_set_header Connection \$word_upgrade/);
 });

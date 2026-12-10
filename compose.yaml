@@ -6,7 +6,6 @@ services:
       target: development
     environment:
       DEV_USE_POLLING: "true"
-      DEV_PUBLIC_ORIGIN: ${TEMPLATE_PUBLIC_ORIGIN:-http://localhost:5173}
       TEMPLATE_DEV_API_PROXY: http://template-service:8000
     # Mount source only: never overlay Linux node_modules with macOS packages,
     # or mount .env secrets into Vite's watched source tree.
@@ -41,12 +40,6 @@ services:
       WATCHFILES_FORCE_POLLING: "true"
       TEMPLATE_DATABASE_URL: postgresql+psycopg://templates:${FAULT_REPORT_DB_PASSWORD:?Set FAULT_REPORT_DB_PASSWORD in .env}@template-db:5432/templates
       TEMPLATE_MIGRATE_ON_START: ${TEMPLATE_MIGRATE_ON_START:-true}
-      TEMPLATE_ACCESS_MODE: ${TEMPLATE_ACCESS_MODE:-local}
-      TEMPLATE_OWNER_EMAIL: ${TEMPLATE_OWNER_EMAIL:-bry.io456@gmail.com}
-      TEMPLATE_PUBLIC_ORIGIN: ${TEMPLATE_PUBLIC_ORIGIN:-http://localhost:5173}
-      TEMPLATE_AUTH_ORIGIN: ${TEMPLATE_AUTH_ORIGIN:-http://localhost:8001}
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
-      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       ONLYOFFICE_JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:?Set a random secret of at least 32 characters in .env}
       WORD_CONVERSION_ENGINE: onlyoffice
       ONLYOFFICE_INTERNAL_URL: http://onlyoffice
