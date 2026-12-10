@@ -94,6 +94,7 @@ type Gesture = {
   box: PageBox;
   edge?: Edge;
   moved?: boolean;
+  pending?: Rectangle;
 };
 const defaultTickSize = { width: 0.035, height: 0.025 };
 
@@ -105,6 +106,7 @@ export default function ReportPreview({
   layers,
   busy,
   error,
+  onRetry,
   onDragState,
   onImage,
   onExtraction,
@@ -119,6 +121,7 @@ export default function ReportPreview({
   layers: FieldLayers | null;
   busy?: boolean;
   error?: string;
+  onRetry?: () => void;
   onDragState?: (dragging: boolean) => void;
   onImage?: (id: string, file: File) => void;
   onExtraction?: (id: string, field: TemplateField) => void;
@@ -293,10 +296,11 @@ export default function ReportPreview({
     };
   }, [layers]);
   const removeShape = (id: string) => {
-    onChange((current) => ({
-      ...current,
-      rectangles: current.rectangles.filter((item) => item.id !== id),
-    }));
+    onChange((current) =>
+      current.rectangles.some((item) => item.id === id)
+        ? { ...current, rectangles: current.rectangles.filter((item) => item.id !== id) }
+        : current,
+    );
     setSelected(null);
     setHovered(null);
   };
@@ -327,6 +331,7 @@ export default function ReportPreview({
     item: TemplateField,
     edge?: Edge,
   ) => {
+    if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
     const p = pointOnPage(event);
@@ -348,6 +353,7 @@ export default function ReportPreview({
     shape?: Rectangle,
     edge?: Edge,
   ) => {
+    if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
     const p = pointOnPage(event);
@@ -380,13 +386,12 @@ export default function ReportPreview({
         color,
         stroke_width: stroke,
       };
-      if (next.kind !== "tick") onDragState?.(true);
-      onChange((current) => ({
-        ...current,
-        rectangles: [...current.rectangles, next],
-      }));
-      setSelected(next.id);
       if (next.kind === "tick") {
+        onChange((current) => ({
+          ...current,
+          rectangles: [...current.rectangles, next],
+        }));
+        setSelected(next.id);
         // A tick is a one-click stamp, not a drag-sized rectangle. Even tiny
         // pointer movement during a click must not overwrite its default size.
         gesture.current = null;
@@ -394,6 +399,7 @@ export default function ReportPreview({
         return;
       }
       p.svg.setPointerCapture(event.pointerId);
+      // The rectangle is added on the first real drag, so a stray click leaves nothing behind.
       gesture.current = {
         kind: "draw",
         id: next.id,
@@ -405,6 +411,7 @@ export default function ReportPreview({
           width: next.width,
           height: next.height,
         },
+        pending: next,
       };
     }
     onDragState?.(true);
@@ -415,7 +422,7 @@ export default function ReportPreview({
     const p = pointOnPage(event),
       dx = p.x - current.start.x,
       dy = p.y - current.start.y;
-    if (current.kind === "field" && !current.edge && !current.moved) {
+    if ((current.kind === "draw" || (current.kind === "field" && !current.edge)) && !current.moved) {
       const bounds = p.svg.getBoundingClientRect();
       if (Math.hypot(dx * bounds.width, dy * bounds.height) < 4) return;
     }
@@ -430,6 +437,16 @@ export default function ReportPreview({
               ...current.box,
               ...clampBoxPosition(current.box, current.box.x + dx, current.box.y + dy),
             };
+    const added = current.pending;
+    if (added) {
+      current.pending = undefined;
+      setSelected(added.id);
+      onChange((value) => ({
+        ...value,
+        rectangles: [...value.rectangles, { ...added, ...next }],
+      }));
+      return;
+    }
     onChange((value) =>
       current.kind === "field"
         ? { ...value, layout: { ...value.layout, [current.id]: next } }
@@ -445,7 +462,7 @@ export default function ReportPreview({
   };
   const finish = () => {
     const current = gesture.current;
-    if (current?.kind === "draw") setMode("normal");
+    if (current?.kind === "draw" && current.moved) setMode("normal");
     if (current?.kind === "field" && !current.edge && !current.moved) {
       const item = definition.fields.find((field) => field.id === current.id);
       if (item && !["image", "calculated"].includes(item.kind) && onValue)
@@ -466,12 +483,16 @@ export default function ReportPreview({
   };
   const shapeUpdate = (updates: Partial<Rectangle>) => {
     if (selected)
-      onChange((current) => ({
-        ...current,
-        rectangles: current.rectangles.map((item) =>
-          item.id === selected ? { ...item, ...updates } : item,
-        ),
-      }));
+      onChange((current) =>
+        current.rectangles.some((item) => item.id === selected)
+          ? {
+              ...current,
+              rectangles: current.rectangles.map((item) =>
+                item.id === selected ? { ...item, ...updates } : item,
+              ),
+            }
+          : current,
+      );
   };
   return (
     <div className="report-preview-editor">
@@ -480,6 +501,7 @@ export default function ReportPreview({
             <Button
               size="sm"
               variant={mode === "rectangle" ? "default" : "outline"}
+              aria-pressed={mode === "rectangle"}
               onClick={() => {
                 setEditing(null);
                 activate(null);
@@ -493,6 +515,7 @@ export default function ReportPreview({
             <Button
               size="sm"
               variant={mode === "tick" ? "default" : "outline"}
+              aria-pressed={mode === "tick"}
               onClick={() => {
                 setEditing(null);
                 activate(null);
@@ -601,6 +624,11 @@ export default function ReportPreview({
       {(error || renderError) && (
         <p className="catalog-error" role="alert">
           {error || renderError}
+          {error && onRetry && (
+            <Button className="ml-3" size="sm" variant="outline" onClick={onRetry}>
+              Retry preview
+            </Button>
+          )}
         </p>
       )}
       <div
@@ -754,7 +782,7 @@ export default function ReportPreview({
                       </g>
                     );
                   })}
-                {report.rectangles.map((shape) => {
+                {report.rectangles.map((shape, index) => {
                   const box = shapeBox(shape);
                   if (!box || box.page !== page) return null;
                   return (
@@ -823,7 +851,7 @@ export default function ReportPreview({
                         className="report-shape-delete"
                         role="button"
                         tabIndex={0}
-                        aria-label={`Delete ${shape.kind || "rectangle"} ${shape.id}`}
+                        aria-label={`Delete ${shape.kind || "rectangle"} ${index + 1}`}
                         transform={`translate(${Math.min(0.96, box.x + box.width - 0.02)} ${Math.max(0, box.y - 0.03)})`}
                         onPointerDown={(event) => event.stopPropagation()}
                         onClick={(event) => {

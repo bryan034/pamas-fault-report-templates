@@ -56,6 +56,7 @@ export default function ResizableReportWorkspace({
   const root = useRef<HTMLDivElement | null>(null);
   const parts = Children.toArray(children);
   const [maximum, setMaximum] = useState(660);
+  const shownWidth = Math.min(width, maximum);
   useImperativeHandle(workspaceRef, () => root.current!, []);
   useLayoutEffect(() => {
     if (!root.current) return;
@@ -71,7 +72,7 @@ export default function ResizableReportWorkspace({
     <div
       ref={root}
       className="template-workspace report-workspace resizable-report-workspace"
-      style={{ "--report-sidebar-width": `${width}px` } as CSSProperties}
+      style={{ "--report-sidebar-width": `${shownWidth}px` } as CSSProperties}
     >
       {parts[0]}
       <div
@@ -81,7 +82,7 @@ export default function ResizableReportWorkspace({
         aria-orientation="vertical"
         aria-valuemin={260}
         aria-valuemax={maximum}
-        aria-valuenow={width}
+        aria-valuenow={shownWidth}
         className="report-sidebar-resizer"
         onPointerDown={(event) => {
           event.preventDefault();
@@ -107,7 +108,7 @@ export default function ResizableReportWorkspace({
               ? 260
               : event.key === "End"
                 ? maximum
-                : width + (event.key === "ArrowLeft" ? -20 : 20),
+                : shownWidth + (event.key === "ArrowLeft" ? -20 : 20),
           );
         }}
       >
