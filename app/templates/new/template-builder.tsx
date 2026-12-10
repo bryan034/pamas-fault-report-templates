@@ -135,6 +135,7 @@ export default function TemplateBuilder({
     uploadInput = useRef<HTMLInputElement>(null),
     savedId = useRef<string | null>(null);
   const copied = useRef<CopiedBox[] | null>(null);
+  const wordRender = useRef<Uint8Array | null>(null);
   const pasteCount = useRef(0);
   const typing = useRef("");
   const issues = definition ? templateProblems(definition) : [];
@@ -489,6 +490,7 @@ export default function TemplateBuilder({
           extractions: result.definition.extractions || [],
         },
       });
+      wordRender.current = result.render_pdf ? rendered : null;
       setFile(next);
       setOriginal(rendered);
       setCleaned(null);
@@ -515,6 +517,13 @@ export default function TemplateBuilder({
     const data = new FormData();
     if (retainOriginal) {
       if (file) data.append("pdf", file);
+      // Spares a second Word conversion; the server caps reference PDFs at 20 MB.
+      if (file && original && original === wordRender.current && original.length <= 20 * 1024 * 1024)
+        data.append(
+          "reference_pdf",
+          new Blob([Uint8Array.from(original)], { type: "application/pdf" }),
+          "reference.pdf",
+        );
     } else if (original) {
       data.append(
         "pdf",

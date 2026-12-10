@@ -37,6 +37,7 @@ def get(token, template_id, revision_id):
             or monotonic() - item[0] > TTL
         ):
             raise HTTPException(409, "Preview images expired; upload them again")
+        _assets[token] = (monotonic(), *item[1:])
         _assets.move_to_end(token)
         return item[3]
 

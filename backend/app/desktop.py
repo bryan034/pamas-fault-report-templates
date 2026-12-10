@@ -187,6 +187,7 @@ def install_web_app(app, web_dir: Path):
     """Serve built files, and the single-page shell for client routes such as /templates/new."""
     register_web_types()
     root = web_dir.resolve()
+    hashed = root / "assets"  # Vite puts a content hash in every filename here.
 
     @app.get("/{path:path}", include_in_schema=False)
     def web(path: str):
@@ -194,7 +195,8 @@ def install_web_app(app, web_dir: Path):
             raise HTTPException(404, "Not found")
         candidate = (root / path).resolve()
         target = candidate if candidate.is_relative_to(root) and candidate.is_file() else root / "index.html"
-        return FileResponse(target, headers={"Cache-Control": "no-cache"})
+        caching = "public, max-age=31536000, immutable" if target.is_relative_to(hashed) else "no-cache"
+        return FileResponse(target, headers={"Cache-Control": caching})
 
 
 class RequireLaunchToken:

@@ -6,6 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import type { PDFDocumentProxy } from "pdfjs-dist";
 import { loadPdf } from "@/lib/template-pdf";
 
 type RenderedPage = {
@@ -58,6 +59,7 @@ export default function TemplatePdfViewer({
     [error, setError] = useState("");
   const [width, setWidth] = useState(600),
     [busy, setBusy] = useState(false);
+  const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const container = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!container.current) return;
@@ -71,14 +73,37 @@ export default function TemplatePdfViewer({
     if (!source) return;
     let cancelled = false;
     let loading: ReturnType<typeof loadPdf> | undefined;
-    const tasks: { cancel: () => void }[] = [];
     void (async () => {
       setBusy(true);
       setError("");
       try {
         loading = loadPdf(typeof source === "string" ? source : source.slice());
-        const pdf = await loading.promise,
-          next: RenderedPage[] = [];
+        const loaded = await loading.promise;
+        if (!cancelled) setPdf(loaded);
+      } catch (cause) {
+        if (!cancelled) {
+          setError(
+            cause instanceof Error ? cause.message : "PDF preview unavailable",
+          );
+          setBusy(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      void loading?.destroy().catch(() => undefined);
+    };
+  }, [source]);
+  useEffect(() => {
+    // A replaced source destroys its document before the next one has loaded.
+    if (!pdf || pdf.loadingTask.destroyed) return;
+    let cancelled = false;
+    const tasks: { cancel: () => void }[] = [];
+    void (async () => {
+      setBusy(true);
+      setError("");
+      try {
+        const next: RenderedPage[] = [];
         for (let index = 1; index <= pdf.numPages; index++) {
           if (cancelled) return;
           const page = await pdf.getPage(index),
@@ -109,15 +134,13 @@ export default function TemplatePdfViewer({
           );
       } finally {
         if (!cancelled) setBusy(false);
-        void loading?.destroy().catch(() => undefined);
       }
     })();
     return () => {
       cancelled = true;
       tasks.forEach((task) => task.cancel());
-      void loading?.destroy().catch(() => undefined);
     };
-  }, [source, width]);
+  }, [source, pdf, width]);
   return (
     <div className="template-pdf-pages" ref={container} aria-busy={busy}>
       {error && (

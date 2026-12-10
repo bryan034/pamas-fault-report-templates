@@ -122,7 +122,7 @@ async function waitForHealth(address, child) {
     } catch {
       // Not listening yet: database upgrades run before the server accepts requests.
     }
-    await new Promise(done => setTimeout(done, 200));
+    await new Promise(done => setTimeout(done, 50));
   }
   throw new Error("The app's background service stopped while starting.");
 }

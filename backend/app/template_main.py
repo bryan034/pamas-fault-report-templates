@@ -895,7 +895,10 @@ async def persist_draft(
     uploaded = await image_uploads(definition, images, image_fields)
     if draft_id:
         draft = draft_or_404(db, template_id, draft_id)
-        db.execute(delete(DraftImage).where(DraftImage.draft_id == draft.id))
+        stored = {
+            image.field_id: image
+            for image in db.scalars(select(DraftImage).where(DraftImage.draft_id == draft.id))
+        }
         # Replacing only photos changes no Draft column, so onupdate would not fire.
         draft.updated_at = now()
     else:
@@ -903,20 +906,20 @@ async def persist_draft(
             id=str(uuid4()), template_id=template_id, title=report.title, form={}
         )
         db.add(draft)
+        stored = {}
     draft.title, draft.form = report.title, report.model_dump(mode="json")
     db.flush()
     if not draft_id:
         db.add(DraftRevision(draft_id=draft.id, revision_id=revision.id))
+    for key in stored.keys() - uploaded.keys():
+        db.delete(stored[key])
     for key, (payload, filename, media_type) in uploaded.items():
-        db.add(
-            DraftImage(
-                draft_id=draft.id,
-                field_id=key,
-                payload=payload,
-                filename=filename,
-                media_type=media_type,
-            )
-        )
+        image = stored.get(key)
+        if image is None:
+            image = DraftImage(draft_id=draft.id, field_id=key)
+            db.add(image)
+        # SQLAlchemy writes only the columns whose values differ, so unchanged photos stay put.
+        image.payload, image.filename, image.media_type = payload, filename, media_type
     db.commit()
     db.refresh(draft)
     return draft_detail(db, draft, definition)

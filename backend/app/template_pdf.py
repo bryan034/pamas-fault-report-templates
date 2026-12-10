@@ -1,8 +1,11 @@
 """Discover candidate fields, clear reviewed regions, and render generic reports."""
 
+from collections import OrderedDict
+from hashlib import sha256
 from io import BytesIO
 from math import sqrt
 import re
+from threading import Lock
 from uuid import uuid4
 
 import pdfplumber
@@ -10,6 +13,7 @@ import pypdfium2 as pdfium
 from PIL import Image, ImageColor, ImageDraw, ImageOps
 from pypdf import PdfReader, PdfWriter, Transformation
 from pypdf.generic import ArrayObject, FloatObject, NameObject, RectangleObject
+from reportlab import rl_config
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfgen import canvas
@@ -24,6 +28,16 @@ from .template_models import (
     resolved_values,
 )
 from .table_detection import refine_table_layout
+
+# ASCII85 only serves 7-bit transport, and without ReportLab's C extension it is
+# encoded in pure Python, dominating render time.
+rl_config.useA85 = 0
+
+# Previews redraw the same photos on every edit; renders run on worker threads.
+_fitted_photos = OrderedDict()
+_fitted_photos_lock = Lock()
+FITTED_PHOTOS_KEPT = 16
+FITTED_PHOTOS_MAX_BYTES = 64 * 1024 * 1024
 
 
 def inspect_pdf(payload: bytes) -> list[PageSize]:
@@ -545,7 +559,19 @@ def _paint_field(pdf, field, box, page, report, values, images):
         target = (max(1, round(width * 3)), max(1, round(height * 3)))
         # Always fill the box, including legacy templates saved as "contain".
         # Crop only this rendered copy; keep the original upload for OCR.
-        image = ImageOps.fit(_opaque_photo(field, images[field.id]), target, centering=(0.5, 0.5))
+        key = (sha256(images[field.id]).digest(), target)
+        with _fitted_photos_lock:
+            image = _fitted_photos.get(key)
+            if image is not None:
+                _fitted_photos.move_to_end(key)
+        if image is None:
+            image = ImageOps.fit(_opaque_photo(field, images[field.id]), target, centering=(0.5, 0.5))
+            with _fitted_photos_lock:
+                _fitted_photos[key] = image
+                while len(_fitted_photos) > FITTED_PHOTOS_KEPT or sum(
+                    item.width * item.height * 3 for item in _fitted_photos.values()
+                ) > FITTED_PHOTOS_MAX_BYTES:
+                    _fitted_photos.popitem(last=False)
         pdf.drawImage(ImageReader(image), x, y, width=width, height=height)
         for rect in report.rectangles:
             if rect.image_field != field.id:

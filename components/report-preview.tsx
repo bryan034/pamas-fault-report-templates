@@ -70,6 +70,7 @@ function ValueCanvas({ texture, label }: { texture: Texture; label: string }) {
 }
 function LiveText({ text, field, width, height }: { text: string; field: TemplateField; width: number; height: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const { font, font_size, color, alignment, label } = field;
   useLayoutEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
@@ -78,14 +79,14 @@ function LiveText({ text, field, width, height }: { text: string; field: Templat
     const context = canvas.getContext("2d");
     if (!context) return;
     context.scale(3, 3);
-    const { size, lines } = fitReportText(context, text, field.font, field.font_size, width, height);
-    context.fillStyle = field.color;
-    context.textAlign = field.alignment;
+    const { size, lines } = fitReportText(context, text, font, font_size, width, height);
+    context.fillStyle = color;
+    context.textAlign = alignment;
     context.textBaseline = "alphabetic";
-    const x = field.alignment === "center" ? width / 2 : field.alignment === "right" ? width - 1 : 1;
+    const x = alignment === "center" ? width / 2 : alignment === "right" ? width - 1 : 1;
     lines.forEach((line, index) => context.fillText(line, x, 1 + size + index * size * 1.15));
-  }, [text, field, width, height]);
-  return <canvas ref={ref} aria-label={`Rendered value: ${field.label}`} data-live-text={text} />;
+  }, [text, font, font_size, color, alignment, width, height]);
+  return <canvas ref={ref} aria-label={`Rendered value: ${label}`} data-live-text={text} />;
 }
 type Gesture = {
   kind: "field" | "shape" | "draw";
@@ -245,11 +246,18 @@ export default function ReportPreview({
       setRendering(true);
       setRenderError("");
       try {
-        if (!layers.pdf) {
+        const pictured = layers.fields.map((id) =>
+          definition.fields.some(
+            (item) => item.id === id && ["image", "checkbox"].includes(item.kind),
+          ),
+        );
+        if (!layers.pdf || !pictured.includes(true)) {
           if (!cancelled) setTextures([]);
           return;
         }
-        const bytes = Uint8Array.from(atob(layers.pdf), (c) => c.charCodeAt(0));
+        const binary = atob(layers.pdf);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
         loading = loadPdf(bytes);
         const pdf = await loading.promise;
         if (pdf.numPages !== layers.fields.length)
@@ -257,6 +265,7 @@ export default function ReportPreview({
         const next: Texture[] = [];
         for (let i = 0; i < pdf.numPages; i++) {
           if (cancelled) return;
+          if (!pictured[i]) continue;
           const page = await pdf.getPage(i + 1);
           const size = page.getViewport({ scale: 1 });
           const scale = Math.min(3, 2048 / Math.max(size.width, size.height));
@@ -294,7 +303,7 @@ export default function ReportPreview({
       renders.forEach((render) => render.cancel());
       void loading?.destroy().catch(() => undefined);
     };
-  }, [layers]);
+  }, [layers, definition]);
   const removeShape = (id: string) => {
     onChange((current) =>
       current.rectangles.some((item) => item.id === id)
