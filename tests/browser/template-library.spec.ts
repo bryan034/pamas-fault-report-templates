@@ -18,7 +18,7 @@ test("template library handles an empty database and archived filtering", async 
   );
   await page.goto("/");
   await Promise.all([active, archived]);
-  await expect(page.getByRole("heading", { name: "Report Formatter" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "PAMAS" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Create new template" })).toBeVisible();
   await expect(page.locator(".template-card")).toHaveCount(0);
   await expect(page.locator(".catalog-error")).toHaveCount(0);

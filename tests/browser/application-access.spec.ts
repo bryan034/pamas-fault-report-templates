@@ -175,7 +175,7 @@ test("Google mode offers login and signs out using the application POST endpoint
     : {status: 401, json: {detail: "Sign in with Google to continue"}}));
   await page.goto("/");
   await expect(page).toHaveURL(/\/login$/);
-  await expect(page.getByRole("heading", {name: "Sign in to Report Formatter"})).toBeVisible();
+  await expect(page.getByRole("heading", {name: "Sign in to PAMAS"})).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.getByText(/session expired/i)).toHaveCount(0);
   await expect(page.getByRole("link", {name: "Sign in with Google", exact: true})).toHaveAttribute("href", "http://127.0.0.1:8011/api/auth/google");
@@ -200,7 +200,7 @@ test("login errors are distinct from signed-out state and login fits mobile", as
   await expect(page.getByRole("heading", {name: "Access approval required"})).toBeVisible();
   await expect(page.getByRole("link", {name: "Sign in with Google", exact: true})).toBeVisible();
   await page.goto("/login");
-  await expect(page.getByRole("heading", {name: "Sign in to Report Formatter"})).toBeVisible();
+  await expect(page.getByRole("heading", {name: "Sign in to PAMAS"})).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
   await page.screenshot({path: "/tmp/report-login-desktop.png", fullPage: true});
   await page.setViewportSize({width: 375, height: 812});
@@ -222,6 +222,6 @@ test("service failures offer retry rather than an expired-session warning", asyn
   await expect(page.getByRole("link", {name: "Sign in with Google", exact: true})).toHaveCount(0);
   available = true;
   await page.getByRole("button", {name: "Try again", exact: true}).click();
-  await expect(page.getByRole("heading", {name: "Sign in to Report Formatter"})).toBeVisible();
+  await expect(page.getByRole("heading", {name: "Sign in to PAMAS"})).toBeVisible();
   await expect(page.getByRole("link", {name: "Sign in with Google", exact: true})).toBeVisible();
 });

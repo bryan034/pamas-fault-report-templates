@@ -47,24 +47,25 @@ test("clean template preview supports field and cover edits, refreshes and saves
   expect(saved.definition.clear_areas.find((cover:{id:string})=>cover.id==="mask").y).toBeGreaterThan(originalY);
 });
 
-test("report font selector uses fixed choices, grows a narrow box and persists the chosen size",async({page,request})=>{
-  const template=await seed(request,[{id:"text",label:"BX1 temperature",kind:"text",page:0,x:.9,y:.8,width:.04,height:.01,font_size:32,required:false}]);
+test("report font selector uses fixed choices, fits text inside a narrow box and persists the chosen size",async({page,request})=>{
+  const field={id:"text",label:"BX1 temperature",kind:"text",page:0,x:.9,y:.8,width:.04,height:.01,font_size:32,required:false};
+  const template=await seed(request,[field]);
   await page.goto(`/templates/custom/${template.id}/new`);
   await page.getByLabel("Report title",{exact:true}).fill("Large font");
   await page.getByLabel("BX1 temperature",{exact:true}).fill("42.6");
-  // The inherited template size must grow the box before any font override.
-  await expect.poll(async()=>Number(await page.locator('[data-field-id="text"] rect').first().getAttribute("height"))).toBeGreaterThan(.04);
+  const height=()=>page.locator('[data-field-id="text"] rect').first().getAttribute("height").then(Number);
   await expect(page.getByLabel("Report font size",{exact:true})).toHaveValue("32");
   const selector=page.getByLabel("Report font size",{exact:true});
   await expect(selector).toHaveJSProperty("tagName","SELECT");
   await selector.selectOption("48");
-  await expect.poll(async()=>Number(await page.locator('[data-field-id="text"] rect').first().getAttribute("height"))).toBeGreaterThan(.05);
+  expect(await height()).toBeCloseTo(field.height,5);
   await page.getByRole("button",{name:"Save draft",exact:true}).click();
   await page.getByRole("button",{name:"Save draft only",exact:true}).click();
   await expect(page).toHaveURL(/\/drafts\//);
+  await expect(page.getByRole("status")).toContainText("Draft saved");
   const saved=await(await request.get(`${api}/api/templates/${template.id}/drafts/${page.url().split("/").at(-1)}`)).json();
   expect(saved.form.styles.text.font_size).toBe(48);
-  expect(saved.form.layout.text.height).toBeGreaterThan(.05);
+  expect(saved.form.layout?.text?.height ?? field.height).toBeCloseTo(field.height,5);
   await page.getByLabel("BX1 temperature",{exact:true}).click();
   await selector.selectOption("12");
   await expect(selector).toHaveValue("12");
