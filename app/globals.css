@@ -224,6 +224,8 @@ button, input, textarea, select { font: inherit; }
 .draft-card-heading .rename-inline { grid-column:1 / -1; }
 .draft-card-actions { display:flex; gap:4px; }
 .draft-card-footer { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
+:has(> .desktop-bar) { min-height:100dvh; display:flex; flex-direction:column; }
+.desktop-bar ~ .catalog-shell, .desktop-bar ~ .app-shell { flex:1; min-height:0; }
 @media (min-width: 761px) {
   /* Keep existing independently scrolling editors inside the remaining height. */
   :has(> .desktop-bar):has(> .report-shell), :has(> .desktop-bar):has(> .template-builder-shell) { height:100dvh; overflow:hidden; display:flex; flex-direction:column; }

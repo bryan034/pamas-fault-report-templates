@@ -3,7 +3,7 @@
 // folder is ignored by git because the files contain the bundled templates.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -35,7 +35,7 @@ test.beforeEach(async () => {
   application = await electron.launch({ executablePath: executable, args: [desktop, `--user-data-dir=${profile}`], env });
   page = await application.firstWindow();
   await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 120_000 });
-  expect(await application.evaluate(({ app }) => app.getPath("userData"))).toBe(profile);
+  expect(realpathSync(await application.evaluate(({ app }) => app.getPath("userData")))).toBe(realpathSync(profile));
   // Answers the "unsaved changes" prompt, which would otherwise wait for a person.
   await application.evaluate(({ dialog }) => {
     dialog.showMessageBoxSync = () => 1;

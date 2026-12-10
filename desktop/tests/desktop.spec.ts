@@ -1,5 +1,5 @@
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -20,7 +20,7 @@ async function launch(): Promise<{ application: ElectronApplication; page: Page 
   const page = await application.firstWindow();
   await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 120_000 });
   // Never let a test run touch the real installation's data folder.
-  expect(await application.evaluate(({ app }) => app.getPath("userData"))).toBe(profile);
+  expect(realpathSync(await application.evaluate(({ app }) => app.getPath("userData")))).toBe(realpathSync(profile));
   return { application, page };
 }
 
