@@ -110,7 +110,10 @@ def request_pdf(payload):
                 result = client.post(urls["ONLYOFFICE_INTERNAL_URL"] + "/converter",
                                      json={**job, "token": signed})
                 result.raise_for_status()
-                result = result.json()
+                try:
+                    result = result.json()
+                except ValueError as error:
+                    raise ConverterUnavailable("Word conversion failed. Check the document-server health and retry.") from error
                 if not isinstance(result, dict) or not result.get("endConvert") or not result.get("fileUrl"):
                     raise ConverterUnavailable("Word conversion failed. Check the document-server health and retry.")
                 data = bytearray()

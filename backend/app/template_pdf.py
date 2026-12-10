@@ -8,7 +8,8 @@ from uuid import uuid4
 import pdfplumber
 import pypdfium2 as pdfium
 from PIL import Image, ImageColor, ImageDraw, ImageOps
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfReader, PdfWriter, Transformation
+from pypdf.generic import ArrayObject, FloatObject, NameObject, RectangleObject
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfgen import canvas
@@ -87,8 +88,45 @@ def _needs_cover(page, bounds):
     return all(value >= .95 for value in background)
 
 
+def _visible_area(page):
+    media, crop = page.mediabox, page.cropbox
+    return (max(media.left, crop.left), max(media.bottom, crop.bottom),
+            min(media.right, crop.right), min(media.top, crop.top))
+
+
+def _at_visible_origin(payload: bytes) -> bytes:
+    """Move each page's visible area to (0, 0), the space the renderer and editor use.
+
+    Text and widget coordinates are otherwise measured from the uncropped media box.
+    """
+    def shifted(page):
+        media = page.mediabox
+        return (media.left, media.bottom, *_visible_area(page)) != (0, 0, 0, 0, media.right, media.top)
+
+    if not any(map(shifted, PdfReader(BytesIO(payload)).pages)):
+        return payload
+    writer = PdfWriter(clone_from=BytesIO(payload))
+    for page in filter(shifted, writer.pages):
+        left, bottom, right, top = _visible_area(page)
+        page.add_transformation(Transformation().translate(-left, -bottom))
+        for reference in page.get("/Annots", []):
+            annotation = reference.get_object()
+            if annotation.get("/Rect"):
+                x0, y0, x1, y1 = map(float, annotation["/Rect"])
+                annotation[NameObject("/Rect")] = ArrayObject(
+                    FloatObject(n) for n in (x0 - float(left), y0 - float(bottom), x1 - float(left), y1 - float(bottom))
+                )
+        visible = RectangleObject([0, 0, right - left, top - bottom])
+        page.mediabox = visible
+        page.cropbox = visible
+    result = BytesIO()
+    writer.write(result)
+    return result.getvalue()
+
+
 def analyze_pdf(payload: bytes) -> dict:
     sizes = inspect_pdf(payload)
+    payload = _at_visible_origin(payload)
     fields, clear_areas, scanned_pages = [], [], []
     reader = PdfReader(BytesIO(payload))
     with pdfplumber.open(BytesIO(payload)) as document:
@@ -99,6 +137,8 @@ def analyze_pdf(payload: bytes) -> dict:
             # Interactive widgets are authoritative; their coordinates are in PDF space.
             widgets = []
             for reference in reader.pages[page_number].get("/Annots", []):
+                if len(fields) >= 300:
+                    break
                 widget = reference.get_object()
                 if widget.get("/Subtype") != "/Widget" or not widget.get("/Rect"):
                     continue
@@ -134,9 +174,10 @@ def analyze_pdf(payload: bytes) -> dict:
                     else "text"
                 )
                 options = [
-                    str(item[-1] if isinstance(item, list) else item)
+                    str(item[-1] if isinstance(item, list) else item)[:160]
                     for item in attrs.get("/Opt", [])
                 ]
+                options = [option for option in options if option.strip()][:100]
                 if kind == "select" and not options:
                     kind = "text"
                 box = _box(page_number, left + 1, top + 1, right - 1, bottom - 1, size)
@@ -388,6 +429,8 @@ def clean_pdf(payload: bytes, definition: TemplateDefinition) -> tuple[bytes, by
     pdf = canvas.Canvas(output)
     thumbnail = b""
     with pdfium.PdfDocument(payload) as document:
+        # Without a form environment, filled form values are missing from the render.
+        document.init_forms()
         for number, size in enumerate(sizes):
             page = document[number]
             scale = min(3, sqrt(16_000_000 / (size.width * size.height)))
@@ -423,12 +466,24 @@ def clean_pdf(payload: bytes, definition: TemplateDefinition) -> tuple[bytes, by
     return output.getvalue(), thumbnail
 
 
-def _display_value(field, values):
+LINE_BREAKS = re.compile("\r\n|[\r\x0b\x0c\u2028\u2029]")
+UNPRINTABLE = re.compile("[\x00-\x08\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
+
+
+def printable_text(value: str) -> str:
+    """Normalise pasted characters that print as black boxes or break Word's XML."""
+    value = LINE_BREAKS.sub("\n", value).replace("\t", "    ")
+    # The built-in PDF fonts have no single-character temperature symbols.
+    value = value.replace("\u2103", "\u00b0C").replace("\u2109", "\u00b0F")
+    return UNPRINTABLE.sub("", value)
+
+
+def display_value(field, values):
     value = str(values.get(field.id, ""))
     if field.kind == "date" and value:
         from datetime import date
         return date.fromisoformat(value).strftime("%d %b %Y")
-    return value
+    return printable_text(value)
 
 
 def _copy_page_geometry(box: PageBox) -> PageBox:
@@ -454,6 +509,30 @@ def fit_report_text(value, font, maximum, width, height):
     return low, value.split("\n")
 
 
+def layout_text(field, value, width, height):
+    """Font size and, per line, its left edge and baseline measured from the box's top-left."""
+    size, lines = fit_report_text(value, field.font, field.font_size, width, height)
+    placed = []
+    for index, line in enumerate(lines):
+        spare = width - pdfmetrics.stringWidth(line, field.font, size)
+        left = {"left": 1, "center": spare / 2, "right": spare - 1}[field.alignment]
+        placed.append((line, left, 1 + size + index * size * 1.15))
+    return size, placed
+
+
+def _opaque_photo(field, payload):
+    """Upright RGB copy; transparent areas become white rather than black."""
+    try:
+        with Image.open(BytesIO(payload)) as source:
+            image = ImageOps.exif_transpose(source)
+            if image.has_transparency_data:
+                image = image.convert("RGBA")
+                image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image)
+            return image.convert("RGB")
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
+        raise ValueError(f"{field.label}: this photo is damaged and cannot be printed. Upload it again.") from error
+
+
 def _paint_field(pdf, field, box, page, report, values, images):
     x, y = box.x * page.width, (1 - box.y - box.height) * page.height
     width, height = box.width * page.width, box.height * page.height
@@ -463,13 +542,11 @@ def _paint_field(pdf, field, box, page, report, values, images):
     pdf.clipPath(clip, fill=0, stroke=0)
     pdf.setFillColorRGB(*(n / 255 for n in ImageColor.getrgb(field.color)))
     if field.kind == "image" and field.id in images:
-        with Image.open(BytesIO(images[field.id])) as source:
-            image = ImageOps.exif_transpose(source).convert("RGB")
-            target = (max(1, round(width * 3)), max(1, round(height * 3)))
-            # Always fill the box, including legacy templates saved as "contain".
-            # Crop only this rendered copy; keep the original upload for OCR.
-            image = ImageOps.fit(image, target, centering=(0.5, 0.5))
-            pdf.drawImage(ImageReader(image), x, y, width=width, height=height)
+        target = (max(1, round(width * 3)), max(1, round(height * 3)))
+        # Always fill the box, including legacy templates saved as "contain".
+        # Crop only this rendered copy; keep the original upload for OCR.
+        image = ImageOps.fit(_opaque_photo(field, images[field.id]), target, centering=(0.5, 0.5))
+        pdf.drawImage(ImageReader(image), x, y, width=width, height=height)
         for rect in report.rectangles:
             if rect.image_field != field.id:
                 continue
@@ -499,21 +576,14 @@ def _paint_field(pdf, field, box, page, report, values, images):
         path.lineTo(x + width - pad, y + height - pad)
         pdf.drawPath(path)
     elif field.kind not in {"image", "checkbox"}:
-        value = _display_value(field, values)
+        value = display_value(field, values)
         if not value:
             pdf.restoreState()
             return
-        size, lines = fit_report_text(value, field.font, field.font_size, width, height)
+        size, lines = layout_text(field, value, width, height)
         pdf.setFont(field.font, size)
-        baseline = y + height - 1 - size
-        for line in lines:
-            if field.alignment == "center":
-                pdf.drawCentredString(x + width / 2, baseline, line)
-            elif field.alignment == "right":
-                pdf.drawRightString(x + width - 1, baseline, line)
-            else:
-                pdf.drawString(x + 1, baseline, line)
-            baseline -= size * 1.15
+        for line, left, drop in lines:
+            pdf.drawString(x + left, y + height - drop, line)
     pdf.restoreState()
 
 

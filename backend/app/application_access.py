@@ -9,7 +9,7 @@ from sqlalchemy import select, delete
 from sqlalchemy.orm import Session
 
 from .deployment import is_cloud
-from .template_database import ApplicationUser, LoginSession, engine, get_db
+from .template_database import ApplicationUser, LoginSession, engine, get_db, utc_iso
 from . import google_auth
 
 
@@ -93,7 +93,7 @@ def users(user=Depends(owner), db: Session = Depends(get_db)):
             {
                 "email": row.email,
                 "role": row.role,
-                "updated_at": row.updated_at.isoformat(),
+                "updated_at": utc_iso(row.updated_at),
             }
             for row in db.scalars(
                 select(ApplicationUser).order_by(ApplicationUser.email)

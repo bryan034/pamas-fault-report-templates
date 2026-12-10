@@ -13,11 +13,11 @@ from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsdecls, qn
 from docx.shared import Pt
 from lxml import etree
-import pdfplumber
+from pdfminer.fontmetrics import FONT_METRICS
 import pypdfium2 as pdfium
 
-from .template_pdf import generate_pdf, generate_field_layers
-from .template_models import PageBox
+from .template_pdf import display_value, generate_pdf, layout_text, printable_text
+from .template_models import resolved_values
 
 V = "urn:schemas-microsoft-com:vml"
 O = "urn:schemas-microsoft-com:office:office"
@@ -119,15 +119,14 @@ def _add_shape(paragraph, identity, x, y, width, height, content, extra_style=""
     return shape
 
 
-def _text_box(paragraph, line, x, y, width, identity, field):
-    size = line["chars"][0]["size"]
+def _text_box(paragraph, line, size, x, y, width, identity, field):
     p = OxmlElement("w:p")
     p.append(_paragraph_properties(size, "left"))
     run = OxmlElement("w:r")
     run.append(_run_properties(field, size))
     text = OxmlElement("w:t")
     text.set(qn("xml:space"), "preserve")
-    text.text = line["text"]
+    text.text = line
     run.append(text)
     p.append(run)
     _add_shape(paragraph, f"ReportValue_{identity}", x, y, width, size * 1.6, p)
@@ -147,17 +146,13 @@ def _empty_field_box(paragraph, field, page, identity):
         width, height, p,
         "" if field.kind == "textarea" else ";v-text-anchor:middle",
     )
-    shape.set("alt", field.label)
+    shape.set("alt", printable_text(field.label))
 
 
 def generate_docx(blank_pdf, definition, report, images, empty_fields=False):
     """With empty_fields, also add a box to type in for every field except photos and ticks."""
-    # This also applies the same validation/auto-fit rules as PDF downloads.
-    layers = generate_field_layers(definition, report, images)
-    report = report.model_copy(update={"layout": {
-        **report.layout,
-        **{key: PageBox.model_validate(box) for key, box in layers["layout"].items()},
-    }})
+    report.validate_for(definition)
+    values = resolved_values(definition, report)
     artwork_definition = definition.model_copy(deep=True)
     artwork_report = report.model_copy(deep=True)
     for field in artwork_definition.fields:
@@ -172,7 +167,7 @@ def generate_docx(blank_pdf, definition, report, images, empty_fields=False):
             )
     artwork = generate_pdf(blank_pdf, artwork_definition, artwork_report, images)
     document = Document()
-    document.core_properties.title = report.title
+    document.core_properties.title = printable_text(report.title)
     document.core_properties.author = ""
     document.core_properties.comments = "Fixed-layout export. Report values are editable Word text boxes; template artwork is not reconstructed as native Word tables."
     normal = document.styles["Normal"]
@@ -202,36 +197,27 @@ def generate_docx(blank_pdf, definition, report, images, empty_fields=False):
             _page_picture(
                 paragraph, picture.getvalue(), page.width, page.height, index + 1
             )
-    if layers["pdf"]:
-        import base64
-
-        fields = {field.id: field for field in definition.fields}
-        with pdfplumber.open(BytesIO(base64.b64decode(layers["pdf"]))) as values_pdf:
-            identity = 0
-            for layer_page, field_id in zip(values_pdf.pages, layers["fields"]):
-                field = fields[field_id]
-                style = report.styles.get(field_id)
-                styled = (
-                    field.model_copy(update=style.model_dump(exclude_none=True))
-                    if style
-                    else field
-                )
-                box = report.layout.get(field_id, field)
-                page = definition.pages[box.page]
-                for line in layer_page.extract_text_lines(return_chars=True):
-                    identity += 1
-                    size = line["chars"][0]["size"]
-                    x = box.x * page.width + line["x0"]
-                    y = box.y * page.height + line["top"] - size * 0.12
-                    _text_box(
-                        page_paragraphs[box.page],
-                        line,
-                        x,
-                        y,
-                        max(1, page.width - x),
-                        identity,
-                        styled,
-                    )
+    identity = 0
+    for field in definition.fields:
+        if field.kind in {"image", "checkbox"}:
+            continue
+        value = display_value(field, values)
+        if not value:
+            continue
+        style = report.styles.get(field.id)
+        styled = field.model_copy(update=style.model_dump(exclude_none=True)) if style else field
+        box = report.layout.get(field.id, field)
+        page = definition.pages[box.page]
+        size, lines = layout_text(styled, value, box.width * page.width, box.height * page.height)
+        descent = FONT_METRICS[styled.font][0]["Descent"] / 1000
+        for line, left, drop in lines:
+            if not line.strip():
+                continue
+            identity += 1
+            x = box.x * page.width + left
+            # Word places the top of the line, slightly above the PDF glyph box.
+            y = box.y * page.height + drop - size * (1 + descent) - size * 0.12
+            _text_box(page_paragraphs[box.page], line, size, x, y, max(1, page.width - x), identity, styled)
     if empty_fields:
         typed = [field for field in definition.fields if field.kind not in {"image", "checkbox"}]
         for identity, field in enumerate(typed, start=1):

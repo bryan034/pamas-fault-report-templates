@@ -576,10 +576,6 @@ def test_analysis_field_limit_is_enforced_without_overflow():
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QA-001: JPEG verify accepts a truncated stream, then rendering returns HTTP 500",
-)
 def test_truncated_jpeg_is_rejected_without_server_crash(api):
     image = image_bytes("JPEG")[:-40]
     result = api.post(

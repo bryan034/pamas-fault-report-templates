@@ -121,7 +121,12 @@ def session_identity(request):
         raise HTTPException(401, "Sign in with Google to continue")
     with Session(engine()) as db:
         row = db.get(LoginSession, digest(token))
-        if row is None or row.expires_at.replace(tzinfo=now().tzinfo) <= now():
+        if row is None:
+            raise HTTPException(401, "Sign in with Google to continue")
+        expires = row.expires_at
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=now().tzinfo)
+        if expires <= now():
             raise HTTPException(401, "Sign in with Google to continue")
         return row.email
 

@@ -191,6 +191,21 @@ class Rectangle(Region):
     stroke_width: float = Field(default=3, ge=0.5, le=12)
 
 
+def _finite(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("not finite")
+    return number
+
+
+def _parses(parser, value: str) -> bool:
+    try:
+        parser(value)
+    except ValueError:
+        return False
+    return True
+
+
 class TemplateReport(BaseModel):
     title: str = Field(default="", max_length=100)
     values: dict[str, str | bool] = Field(default_factory=dict, max_length=300)
@@ -202,8 +217,6 @@ class TemplateReport(BaseModel):
     extraction_values: dict[str, str] = Field(default_factory=dict, max_length=100)
 
     def validate_for(self, definition: TemplateDefinition) -> None:
-        import math
-
         fields = {field.id: field for field in definition.fields}
         validate_extractions(self.extractions, fields)
         extraction_ids = {
@@ -230,12 +243,12 @@ class TemplateReport(BaseModel):
                 raise ValueError(
                     f"{field.label} must be text of at most 20000 characters"
                 )
-            if value and value != "-" and field.kind == "number" and not math.isfinite(float(value)):
+            if value and value != "-" and field.kind == "number" and not _parses(_finite, value):
                 raise ValueError(f"{field.label} must be a finite number")
-            if value and field.kind == "date":
-                date.fromisoformat(value)
-            if value and field.kind == "time":
-                time.fromisoformat(value)
+            if value and field.kind == "date" and not _parses(date.fromisoformat, value):
+                raise ValueError(f"{field.label} must be a valid date")
+            if value and field.kind == "time" and not _parses(time.fromisoformat, value):
+                raise ValueError(f"{field.label} must be a valid time")
             if value and field.kind == "select" and value not in field.options:
                 raise ValueError(f"Choose a listed option for {field.label}")
         for box in self.layout.values():
@@ -285,7 +298,8 @@ def resolved_values(
         if not math.isfinite(result):
             labels = [item.label for item in definition.fields if item.id in calc.fields]
             raise ValueError(f"{field.label}: calculation overflow; check {', '.join(labels)}")
-        values[field.id] = f"{result:.2f}".rstrip("0").rstrip(".") + (
+        rounded = f"{result:.2f}".rstrip("0").rstrip(".")
+        values[field.id] = ("0" if rounded == "-0" else rounded) + (
             "%" if calc.operation == "percentage" else ""
         )
     return values

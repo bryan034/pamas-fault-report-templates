@@ -6,7 +6,9 @@ import logging
 import base64
 import os
 import re
+import unicodedata
 from typing import Literal
+from urllib.parse import quote
 from secrets import compare_digest
 from contextlib import asynccontextmanager, suppress
 from io import BytesIO
@@ -33,9 +35,11 @@ from .template_database import (
     WordDocument,
     engine,
     get_db,
+    now,
+    utc_iso,
 )
 from .template_models import TemplateDefinition, TemplateReport, resolved_values, template_defaults
-from .template_pdf import analyze_pdf, clean_pdf, generate_pdf, generate_field_layers
+from .template_pdf import analyze_pdf, clean_pdf, generate_pdf, generate_field_layers, inspect_pdf
 from .table_detection import ScannedLayout, refine_table_layout
 from .report_configuration import FutureConfiguration
 from . import template_versions as versions
@@ -118,11 +122,14 @@ async def cloud_service_auth(request, call_next):
                 origin = request.headers.get("Origin")
                 if request.headers.get("Sec-Fetch-Site") == "cross-site" or origin != google_auth.public_origin():
                     raise HTTPException(403, "Cross-site writes are not allowed")
-        response = await call_next(request)
+        elif request.url.path in google_auth.PUBLIC_PATHS:
+            access.validate_settings()
     except HTTPException as error:
         response = JSONResponse({"detail": error.detail}, status_code=error.status_code)
     except ValueError:
         response = JSONResponse({"detail": "Application access is not configured"}, status_code=503)
+    else:
+        response = await call_next(request)
     if os.environ.get("TEMPLATE_ACCESS_MODE") == "google" or is_cloud():
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -142,17 +149,40 @@ app.add_middleware(
 )
 
 
+def without_nul(value):
+    """PostgreSQL text and JSONB cannot store NUL characters."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, list):
+        return [without_nul(item) for item in value]
+    if isinstance(value, dict):
+        return {without_nul(key): without_nul(item) for key, item in value.items()}
+    return value
+
+
+def validation_message(error: ValidationError):
+    messages = []
+    for item in error.errors():
+        location = ".".join(str(part) for part in item["loc"])
+        message = item["msg"].removeprefix("Value error, ")
+        messages.append(f"{location}: {message}" if location else message)
+    return "; ".join(messages)
+
+
 def parse(model, payload):
     try:
-        return model.model_validate(json.loads(payload))
-    except (ValidationError, ValueError, TypeError) as error:
+        return model.model_validate(without_nul(json.loads(payload)))
+    except ValidationError as error:
+        raise HTTPException(422, validation_message(error)) from error
+    except (ValueError, TypeError) as error:
         raise HTTPException(422, str(error)) from error
 
 
 def title_required(title):
-    if not title.strip() or len(title.strip()) > 100:
+    title = without_nul(title).strip()
+    if not title or len(title) > 100:
         raise HTTPException(422, "Enter a title of between 1 and 100 characters")
-    return title.strip()
+    return title
 
 
 async def read_pdf(file):
@@ -170,7 +200,11 @@ async def read_template(file, reference_pdf=None):
     payload = await file.read(20 * 1024 * 1024 + 1)
     if len(payload) > 20 * 1024 * 1024:
         raise HTTPException(413, "Document exceeds the 20 MB limit")
-    filename = (file.filename or "template.pdf").replace("\\", "/").rsplit("/", 1)[-1][:255]
+    if not payload:
+        raise HTTPException(422, "The file is empty. Choose the document again.")
+    name = (file.filename or "template.pdf").replace("\\", "/").rsplit("/", 1)[-1]
+    extension = os.path.splitext(name)[1][:20]
+    filename = name if len(name) <= 255 else name[: 255 - len(extension)] + extension
     if payload.startswith(b"%PDF-"):
         if reference_pdf is not None:
             raise HTTPException(422, "A reference PDF can only accompany a Word document")
@@ -182,7 +216,6 @@ async def read_template(file, reference_pdf=None):
             from .word_conversion import validate_docx
             validate_docx(payload)
             converted = await read_pdf(reference_pdf)
-            from .template_pdf import inspect_pdf
             await run_in_threadpool(inspect_pdf, converted)
         else:
             converted = await run_in_threadpool(docx_to_pdf, payload)
@@ -207,9 +240,14 @@ def retain_source(db, revision, kind, payload, filename):
 
 
 def document_response(payload, kind, title):
-    filename = re.sub(r"[^A-Za-z0-9 ._-]", "", title).strip() or "Report"
+    decomposed = unicodedata.normalize("NFKD", title)
+    fallback = re.sub(r"[^A-Za-z0-9 ._-]", "", decomposed).strip() or "Report"
+    disposition = f'attachment; filename="{fallback}.{kind}"'
+    full = re.sub(r'[\x00-\x1f\x7f"\\/:*?<>|]', "", title).strip() or "Report"
+    if full != fallback:
+        disposition += f"; filename*=UTF-8''{quote(f'{full}.{kind}', safe='', errors='replace')}"
     return Response(payload, media_type=DOCX_MIME if kind == "docx" else "application/pdf",
-                    headers={"Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="{filename}.{kind}"'})
+                    headers={"Cache-Control": "no-store", "Content-Disposition": disposition})
 
 
 def template_or_404(db, template_id):
@@ -238,7 +276,7 @@ def summary(template):
     return {
         "id": template.id,
         "title": template.title,
-        "created_at": template.created_at.isoformat(),
+        "created_at": utc_iso(template.created_at),
         "page_count": 0 if onlyoffice.native(template) else len(template.definition["pages"]),
         "editor_kind": "native-docx" if onlyoffice.native(template) else "pdf",
         "field_count": len(template.definition["fields"]),
@@ -271,13 +309,32 @@ def draft_summary(draft, definition):
         "title": draft.title,
         "company": values.get(roles.get("company"), ""),
         "report_date": values.get(roles.get("report_date"), ""),
-        "created_at": draft.created_at.isoformat(),
-        "updated_at": draft.updated_at.isoformat(),
+        "created_at": utc_iso(draft.created_at),
+        "updated_at": utc_iso(draft.updated_at),
     }
 
 
+def draft_definitions(db, template, drafts):
+    """Each draft's pinned definition, loading shared revisions once."""
+    bound = dict(db.execute(
+        select(DraftRevision.draft_id, DraftRevision.revision_id)
+        .where(DraftRevision.draft_id.in_([draft.id for draft in drafts]))
+    ).all())
+    loaded, result = {}, {}
+    for draft in drafts:
+        revision_id = bound.get(draft.id) or versions.for_draft(db, template, draft).id
+        if revision_id not in loaded:
+            revision = versions.resolve(db, template, revision_id)
+            loaded[revision_id] = TemplateDefinition.model_validate(revision.definition)
+        result[draft.id] = loaded[revision_id]
+    return result
+
+
 def draft_detail(db, draft, definition):
-    images = db.scalars(select(DraftImage).where(DraftImage.draft_id == draft.id)).all()
+    images = db.execute(
+        select(DraftImage.field_id, DraftImage.filename, DraftImage.media_type)
+        .where(DraftImage.draft_id == draft.id)
+    ).all()
     return {
         **draft_summary(draft, definition),
         "form": draft.form,
@@ -293,6 +350,22 @@ def draft_detail(db, draft, definition):
     }
 
 
+def image_media_type(payload, label):
+    try:
+        with Image.open(BytesIO(payload)) as image:
+            # Many phone and thermal cameras write multi-picture JPEGs, reported as MPO.
+            kind = "JPEG" if image.format == "MPO" else image.format
+            if kind not in {"PNG", "JPEG", "WEBP"}:
+                raise HTTPException(415, f"{label}: use JPEG, PNG, or WebP images")
+            image.verify()
+        # verify() does not read JPEG pixel data, so decode to catch truncated files.
+        with Image.open(BytesIO(payload)) as image:
+            image.load()
+    except (UnidentifiedImageError, OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
+        raise HTTPException(415, f"{label}: the uploaded image is invalid or incomplete") from error
+    return Image.MIME[kind]
+
+
 async def image_uploads(definition, uploads, image_fields):
     try:
         keys = json.loads(image_fields)
@@ -302,7 +375,7 @@ async def image_uploads(definition, uploads, image_fields):
         raise HTTPException(422, "Image field IDs must be a JSON list of strings")
     if len(keys) != len(uploads) or len(set(keys)) != len(keys):
         raise HTTPException(422, "Each uploaded image must have a unique field ID")
-    allowed = {field.id for field in definition.fields if field.kind == "image"}
+    allowed = {field.id: field.label for field in definition.fields if field.kind == "image"}
     result, total = {}, 0
     for key, upload in zip(keys, uploads):
         if key not in allowed:
@@ -313,14 +386,7 @@ async def image_uploads(definition, uploads, image_fields):
             raise HTTPException(
                 413, "Images must be at most 12 MB each and 64 MB in total"
             )
-        try:
-            with Image.open(BytesIO(payload)) as image:
-                if image.format not in {"PNG", "JPEG", "WEBP"}:
-                    raise HTTPException(415, "Use JPEG, PNG, or WebP images")
-                media_type = Image.MIME[image.format]
-                image.verify()
-        except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as error:
-            raise HTTPException(415, "The uploaded image is invalid") from error
+        media_type = await run_in_threadpool(image_media_type, payload, allowed[key])
         result[key] = (payload, (upload.filename or "image")[:255], media_type)
     return result
 
@@ -423,11 +489,9 @@ async def try_report(
     definition = parse(TemplateDefinition, definition_json)
     report = parse(TemplateReport, report_json)
     uploaded = await image_uploads(definition, images, image_fields)
-    from pypdf import PdfReader
-
     try:
-        reader = PdfReader(BytesIO(await read_pdf(pdf)))
-        if len(reader.pages) != len(definition.pages):
+        pages = await run_in_threadpool(inspect_pdf, await read_pdf(pdf))
+        if len(pages) != len(definition.pages):
             raise ValueError("The preview PDF and template pages do not match")
         result = await run_in_threadpool(
             generate_field_layers,
@@ -494,7 +558,12 @@ async def download_draft_pdf(
         saved = db.get(WordDocument, draft.id)
         if saved is None:
             raise HTTPException(404, "Saved Word report not found")
-        payload = saved.payload if kind == "docx" else await run_in_threadpool(docx_to_pdf, saved.payload)
+        try:
+            payload = saved.payload if kind == "docx" else await run_in_threadpool(docx_to_pdf, saved.payload)
+        except ConverterUnavailable as error:
+            raise HTTPException(503, str(error)) from error
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
         return document_response(payload, kind, draft.title)
     revision = versions.for_draft(db, template, draft)
     report = TemplateReport.model_validate(draft.form)
@@ -521,6 +590,7 @@ async def download_draft_pdf(
 
 @app.get("/api/templates")
 def templates(archived: bool = False, db: Session = Depends(get_db)):
+    is_archived = Template.id.in_(select(TemplateArchive.template_id))
     return {
         "templates": [
             {**summary(t), "archived": archived}
@@ -531,9 +601,9 @@ def templates(archived: bool = False, db: Session = Depends(get_db)):
                     defer(Template.blank_pdf),
                     defer(Template.thumbnail),
                 )
+                .where(is_archived if archived else ~is_archived)
                 .order_by(Template.created_at.desc())
             )
-            if (db.get(TemplateArchive, t.id) is not None) == archived
         ]
     }
 
@@ -555,6 +625,24 @@ def detail(
     return revision_detail(db, template, revision)
 
 
+def editable_template(db, template_id, expected_revision_id, *, lock=False):
+    query = select(Template).where(Template.id == template_id)
+    if lock:
+        query = query.with_for_update()
+    else:
+        query = query.options(defer(Template.source_pdf), defer(Template.blank_pdf), defer(Template.thumbnail))
+    template = db.scalar(query)
+    if template is None:
+        raise HTTPException(404, "Template not found")
+    require_active(db, template)
+    if onlyoffice.native(template):
+        raise HTTPException(409, "Restore this Word template to the field-box editor first")
+    previous = versions.latest_revision(db, template)
+    if previous.id != expected_revision_id:
+        raise HTTPException(409, "This template changed in another editor. Reload before saving.")
+    return template, previous
+
+
 @app.put("/api/templates/{template_id}")
 async def edit_template(
     template_id: str,
@@ -566,36 +654,29 @@ async def edit_template(
     reference_pdf: UploadFile | None = File(None),
     db: Session = Depends(get_db),
 ):
-    template = db.scalar(
-        select(Template).where(Template.id == template_id).with_for_update()
-    )
-    if template is None:
-        raise HTTPException(404, "Template not found")
-    require_active(db, template)
-    if onlyoffice.native(template):
-        raise HTTPException(409, "Restore this Word template to the field-box editor first")
-    previous = versions.latest_revision(db, template)
-    if previous.id != expected_revision_id:
-        raise HTTPException(
-            409, "This template changed in another editor. Reload before saving."
-        )
+    editable_template(db, template_id, expected_revision_id)
+    title = title_required(title)
     definition = parse(TemplateDefinition, definition_json)
     if not definition.fields:
         raise HTTPException(422, "Review the template before saving")
     if reference_pdf is not None and pdf is None:
         raise HTTPException(422, "Upload the original Word document with its reference PDF")
+    stored_source = None if pdf else db.scalar(select(Template.source_pdf).where(Template.id == template_id))
+    # A row lock held across an await would block the event loop on a second save.
+    db.commit()
     uploaded_source = await read_template(pdf, reference_pdf) if pdf else None
-    source = uploaded_source[2] if uploaded_source else template.source_pdf
+    source = uploaded_source[2] if uploaded_source else stored_source
     try:
         blank, thumbnail = await run_in_threadpool(clean_pdf, source, definition)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+    template, previous = editable_template(db, template_id, expected_revision_id, lock=True)
     # Pin every existing draft before changing the current template.
     for draft in db.scalars(select(Draft).where(Draft.template_id == template.id)):
         versions.for_draft(db, template, draft)
     for field in definition.fields:
         field.suggested_value = ""
-    template.title = title_required(title)
+    template.title = title
     template.definition, template.source_pdf = (
         definition.model_dump(mode="json"),
         source,
@@ -609,23 +690,27 @@ async def edit_template(
     return revision_detail(db, template, revision)
 
 
-@app.post("/api/templates/{template_id}/restore-overlay")
-async def restore_word_overlay(template_id: str, db: Session = Depends(get_db)):
-    """Keep the native trial's original bytes/revision and create a field-box revision."""
-    template = db.scalar(select(Template).where(Template.id == template_id).with_for_update())
-    if template is None:
-        raise HTTPException(404, "Template not found")
-    if not onlyoffice.native(template):
-        return revision_detail(db, template, versions.latest_revision(db, template))
+def restorable_word_payload(db, template):
     require_active(db, template)
     # Do not silently flatten or overwrite a user's native draft edits.
-    if db.scalar(select(Draft.id).where(Draft.template_id == template_id).limit(1)):
+    if db.scalar(select(Draft.id).where(Draft.template_id == template.id).limit(1)):
         raise HTTPException(409, "This Word template has saved Word drafts. Download/back up those reports before migrating; no records were changed.")
     saved = db.get(WordDocument, template.id)
     if saved is None:
         raise HTTPException(404, "Original Word document not found")
+    return saved.payload
+
+
+@app.post("/api/templates/{template_id}/restore-overlay")
+async def restore_word_overlay(template_id: str, db: Session = Depends(get_db)):
+    """Keep the native trial's original bytes/revision and create a field-box revision."""
+    template = template_or_404(db, template_id)
+    if not onlyoffice.native(template):
+        return revision_detail(db, template, versions.latest_revision(db, template))
+    payload = restorable_word_payload(db, template)
+    db.commit()
     try:
-        source = await run_in_threadpool(docx_to_pdf, saved.payload)
+        source = await run_in_threadpool(docx_to_pdf, payload)
         detected = await run_in_threadpool(analyze_pdf, source)
         definition = TemplateDefinition.model_validate(detected["definition"])
         blank, thumbnail = await run_in_threadpool(clean_pdf, source, definition)
@@ -633,15 +718,21 @@ async def restore_word_overlay(template_id: str, db: Session = Depends(get_db)):
         raise HTTPException(503, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+    template = db.scalar(select(Template).where(Template.id == template_id).with_for_update())
+    if template is None:
+        raise HTTPException(404, "Template not found")
+    if not onlyoffice.native(template):
+        return revision_detail(db, template, versions.latest_revision(db, template))
+    payload = restorable_word_payload(db, template)
     previous = versions.latest_revision(db, template)
     template.source_pdf, template.blank_pdf, template.thumbnail = source, blank, thumbnail
     template.definition = definition.model_dump(mode="json")
     revision = versions.snapshot(db, template, previous.number + 1)
     source_row = db.get(TemplateSource, revision.id)
     if source_row:
-        source_row.payload = saved.payload
+        source_row.payload = payload
     else:
-        retain_source(db, revision, "docx", saved.payload, "template.docx")
+        retain_source(db, revision, "docx", payload, "template.docx")
     db.commit()
     return revision_detail(db, template, revision)
 
@@ -747,7 +838,10 @@ def blank_word(template_id: str, db: Session = Depends(get_db)):
     definition = TemplateDefinition.model_validate(revision.definition)
     # Explicit empty values, because omitted fields would print their template defaults.
     values = {field.id: "" for field in definition.fields if field.kind not in {"image", "checkbox"}}
-    payload = generate_docx(revision.blank_pdf, definition, TemplateReport(title=template.title, values=values), {}, empty_fields=True)
+    try:
+        payload = generate_docx(revision.blank_pdf, definition, TemplateReport(title=template.title, values=values), {}, empty_fields=True)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     return document_response(payload, "docx", f"{template.title}-blank")
 
 
@@ -759,18 +853,9 @@ def drafts(template_id: str, db: Session = Depends(get_db)):
         select(Draft)
         .where(Draft.template_id == template_id, ~Draft.id.in_(select(DraftDeletion.draft_id)))
         .order_by(Draft.updated_at.desc())
-    )
-    result = {
-        "drafts": [
-            draft_summary(
-                row,
-                TemplateDefinition.model_validate(
-                    versions.for_draft(db, template, row).definition
-                ),
-            )
-            for row in rows
-        ]
-    }
+    ).all()
+    definitions = draft_definitions(db, template, rows)
+    result = {"drafts": [draft_summary(row, definitions[row.id]) for row in rows]}
     db.commit()
     return result
 
@@ -788,8 +873,9 @@ def deleted_drafts(template_id: str, request: Request, db: Session = Depends(get
                DraftDeletion.deleted_at > draft_trash.utc_now() - draft_trash.RETENTION)
         .order_by(DraftDeletion.deleted_at.desc())
     ).all()
+    definitions = draft_definitions(db, template, [draft for draft, _ in rows])
     result = {"drafts": [{
-        **draft_summary(draft, TemplateDefinition.model_validate(versions.for_draft(db, template, draft).definition)),
+        **draft_summary(draft, definitions[draft.id]),
         "deleted_at": (draft_trash.expires_at(marker) - draft_trash.RETENTION).isoformat(),
         "expires_at": draft_trash.expires_at(marker).isoformat(),
     } for draft, marker in rows]}
@@ -863,6 +949,8 @@ async def persist_draft(
     if draft_id:
         draft = draft_or_404(db, template_id, draft_id)
         db.execute(delete(DraftImage).where(DraftImage.draft_id == draft.id))
+        # Replacing only photos changes no Draft column, so onupdate would not fire.
+        draft.updated_at = now()
     else:
         draft = Draft(
             id=str(uuid4()), template_id=template_id, title=report.title, form={}
