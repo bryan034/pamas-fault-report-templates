@@ -3,16 +3,14 @@
 import { createRoot } from "react-dom/client";
 import type { ReactNode } from "react";
 import "@/app/globals.css";
-import { ApplicationAccess } from "@/components/application-access";
+import { AppReadiness } from "@/components/app-readiness";
 import Library from "@/app/page";
-import LoginPage from "@/app/login/page";
 import BuilderGate from "@/app/templates/new/builder-gate";
 import EditorGate from "@/app/templates/custom/editor-gate";
 import TemplateDraftLibrary from "@/app/templates/custom/template-draft-library";
 
 const routes: [RegExp, (...parameters: string[]) => ReactNode][] = [
   [/^\/$/, () => <Library />],
-  [/^\/login$/, () => <LoginPage />],
   [/^\/templates\/new$/, () => <BuilderGate />],
   [/^\/templates\/custom\/([^/]+)$/, id => <TemplateDraftLibrary templateId={id} />],
   [/^\/templates\/custom\/([^/]+)\/edit$/, id => <BuilderGate templateId={id} />],
@@ -29,4 +27,4 @@ function page(): ReactNode {
   return <Library />;
 }
 
-createRoot(document.getElementById("root")!).render(<ApplicationAccess>{page()}</ApplicationAccess>);
+createRoot(document.getElementById("root")!).render(<AppReadiness>{page()}</AppReadiness>);

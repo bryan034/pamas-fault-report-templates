@@ -40,7 +40,7 @@ test("application errors keep their detail and are not retried", async () => {
 
 test("validation errors drop the framework prefix", async () => {
   respond(failure({ detail: [{ msg: "Value error, Enter a valid email" }] }, 422));
-  await assert.rejects(templateJson("/api/access/users"), { message: "Enter a valid email" });
+  await assert.rejects(templateJson("/api/templates"), { message: "Enter a valid email" });
 });
 
 test("an unreadable success response is explained", async () => {

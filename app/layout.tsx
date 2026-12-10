@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
-import { ApplicationAccess } from "@/components/application-access";
+import { AppReadiness } from "@/components/app-readiness";
 
 export const metadata: Metadata = {
   title: "PAMAS",
@@ -18,7 +18,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className="antialiased"><ApplicationAccess>{children}</ApplicationAccess></body>
+      <body className="antialiased"><AppReadiness>{children}</AppReadiness></body>
     </html>
   );
 }

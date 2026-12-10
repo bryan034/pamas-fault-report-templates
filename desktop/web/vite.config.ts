@@ -15,7 +15,6 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path("../.."),
-      "next/navigation": shims,
       "next/dynamic": shims,
     },
   },

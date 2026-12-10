@@ -58,7 +58,7 @@ function backendEnvironment(where) {
   const environment = { ...process.env };
   // A computer's own Python or application settings must not change this app's behaviour.
   for (const name of Object.keys(environment)) {
-    if (/^(PYTHON|TEMPLATE_|WORD_CONVERSION_|ONLYOFFICE_|GOOGLE_|VIRTUAL_ENV)/i.test(name)) delete environment[name];
+    if (/^(PYTHON|TEMPLATE_|WORD_CONVERSION_|ONLYOFFICE_|VIRTUAL_ENV)/i.test(name)) delete environment[name];
   }
   return {
     ...environment,

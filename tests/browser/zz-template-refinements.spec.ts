@@ -298,7 +298,7 @@ test("archived template deletion has backup warning and cancel, then removes its
     })
     .click();
   await expect(page.getByRole("alertdialog")).toContainText(
-    "Make a database backup first",
+    "Make a backup first",
   );
   await expect(page.getByRole("alertdialog")).toContainText("cannot be undone");
   await page.getByRole("button", { name: "Cancel", exact: true }).click();

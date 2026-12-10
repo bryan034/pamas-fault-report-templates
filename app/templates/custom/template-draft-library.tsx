@@ -30,7 +30,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useApplicationAccess } from "@/components/application-access";
 import {
   CustomDraftSummary,
   TemplateDetail,
@@ -45,7 +44,6 @@ export default function TemplateDraftLibrary({
 }: {
   templateId: string;
 }) {
-  const { canEdit } = useApplicationAccess();
   const [template, setTemplate] = useState<TemplateDetail | null>(null),
     [drafts, setDrafts] = useState<CustomDraftSummary[]>([]);
   const [deletedDrafts, setDeletedDrafts] = useState<CustomDraftSummary[]>([]);
@@ -81,8 +79,7 @@ export default function TemplateDraftLibrary({
     void Promise.all([
       templateJson<TemplateDetail>(base),
       templateJson<{ drafts: CustomDraftSummary[] }>(`${base}/drafts`),
-      canEdit ? templateJson<{ drafts: CustomDraftSummary[] }>(`${base}/deleted-drafts`)
-        : Promise.resolve({drafts: [] as CustomDraftSummary[]}),
+      templateJson<{ drafts: CustomDraftSummary[] }>(`${base}/deleted-drafts`),
     ])
       .then(([t, d, trash]) => {
         if (!cancelled) {
@@ -100,7 +97,7 @@ export default function TemplateDraftLibrary({
     return () => {
       cancelled = true;
     };
-  }, [base, canEdit, attempt]);
+  }, [base, attempt]);
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(""), 4000);
@@ -290,17 +287,15 @@ export default function TemplateDraftLibrary({
             : "Open a saved report or start with empty fields."}</p>
         </div>
         <div className="template-toolbar report-library-actions">
-          {canEdit && <>
-            <Button size="sm" aria-pressed={!showDeleted} variant={showDeleted ? "outline" : "default"} onClick={() => setShowDeleted(false)}>
-              Your drafts{template && ` (${drafts.length})`}
-            </Button>
-            <Button size="sm" aria-pressed={showDeleted} variant={showDeleted ? "default" : "outline"} onClick={() => {
-              setShowDeleted(true);
-              void refreshDeleted().catch(cause => report(cause, "Could not refresh Recently Deleted."));
-            }}>
-              <Trash2 size={15} /> Recently Deleted{template && ` (${deletedDrafts.length})`}
-            </Button>
-          </>}
+          <Button size="sm" aria-pressed={!showDeleted} variant={showDeleted ? "outline" : "default"} onClick={() => setShowDeleted(false)}>
+            Your drafts{template && ` (${drafts.length})`}
+          </Button>
+          <Button size="sm" aria-pressed={showDeleted} variant={showDeleted ? "default" : "outline"} onClick={() => {
+            setShowDeleted(true);
+            void refreshDeleted().catch(cause => report(cause, "Could not refresh Recently Deleted."));
+          }}>
+            <Trash2 size={15} /> Recently Deleted{template && ` (${deletedDrafts.length})`}
+          </Button>
           <Button
             variant="outline"
             size="sm"
@@ -317,7 +312,7 @@ export default function TemplateDraftLibrary({
           >
             {preparingBlank === "docx" ? "Preparing…" : "Download blank Word"}
           </Button>
-          {canEdit && !template?.archived && (
+          {!template?.archived && (
             <>
               <Button asChild size="sm">
                 <a href={`/templates/custom/${templateId}/edit`}>
@@ -415,8 +410,8 @@ export default function TemplateDraftLibrary({
               </>
             ) : (
               <>
-                <p>{showDeleted ? "Deleted drafts appear here for up to 30 days." : canEdit && !template.archived ? "Create a report and give it a title before saving." : "Saved reports for this template appear here."}</p>
-                {canEdit && !showDeleted && !template.archived && (
+                <p>{showDeleted ? "Deleted drafts appear here for up to 30 days." : !template.archived ? "Create a report and give it a title before saving." : "Saved reports for this template appear here."}</p>
+                {!showDeleted && !template.archived && (
                   <Button asChild>
                     <a href={`/templates/custom/${templateId}/new`}>
                       Create report
@@ -478,22 +473,20 @@ export default function TemplateDraftLibrary({
                       <>
                         <h3>{draft.title}</h3>
                         {!showDeleted && <div className="draft-card-actions">
-                          {canEdit && (
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              aria-label={`Rename ${draft.title}`}
-                              title="Rename"
-                              data-rename={draft.id}
-                              onClick={() => {
-                                setRenameError("");
-                                setRenaming(draft.id);
-                                setTitle(draft.title);
-                              }}
-                            >
-                              <Pencil size={16} />
-                            </Button>
-                          )}
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Rename ${draft.title}`}
+                            title="Rename"
+                            data-rename={draft.id}
+                            onClick={() => {
+                              setRenameError("");
+                              setRenaming(draft.id);
+                              setTitle(draft.title);
+                            }}
+                          >
+                            <Pencil size={16} />
+                          </Button>
                           <Button
                             variant="ghost"
                             size="icon"
@@ -531,10 +524,10 @@ export default function TemplateDraftLibrary({
                       <a
                         href={`/templates/custom/${templateId}/drafts/${draft.id}`}
                       >
-                        {canEdit ? "Edit draft" : "View draft"}
+                        Edit draft
                       </a>
                     </Button>}
-                    {canEdit && !showDeleted && (
+                    {!showDeleted && (
                       <Button
                         variant="ghost"
                         size="icon"
