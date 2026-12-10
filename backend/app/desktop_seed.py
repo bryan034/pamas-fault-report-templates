@@ -11,9 +11,9 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import create_engine, insert, select, text
+from sqlalchemy import create_engine, func, insert, select, text
 from sqlalchemy.engine import URL
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from .template_database import Template, TemplateArchive, TemplateRevision, TemplateSource
 
@@ -35,11 +35,17 @@ def copy_templates(source_url: str, target_engine) -> list[str]:
             if reader.dialect.name == "postgresql":
                 reader.execute(text("SET TRANSACTION READ ONLY"))
             active = select(Template.id).where(Template.id.not_in(select(TemplateArchive.template_id)))
-            revisions = select(TemplateRevision.id).where(TemplateRevision.template_id.in_(active))
+            # Reports are not shipped, so only each template's current revision is needed.
+            newer = aliased(TemplateRevision)
+            revisions = select(TemplateRevision.id).where(
+                TemplateRevision.template_id.in_(active),
+                TemplateRevision.number == select(func.max(newer.number))
+                .where(newer.template_id == TemplateRevision.template_id).scalar_subquery(),
+            )
             titles = []
             for model, statement in (
                 (Template, select(Template.__table__).where(Template.id.in_(active))),
-                (TemplateRevision, select(TemplateRevision.__table__).where(TemplateRevision.template_id.in_(active))),
+                (TemplateRevision, select(TemplateRevision.__table__).where(TemplateRevision.id.in_(revisions))),
                 (TemplateSource, select(TemplateSource.__table__).where(TemplateSource.revision_id.in_(revisions))),
             ):
                 found = rows(reader, statement)

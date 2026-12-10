@@ -119,7 +119,8 @@ def test_recover_native_trial_template_without_overwriting_original(converter):
     assert result.json()["title"] == "Keep my title"
     assert result.json()["editor_kind"] == "pdf" and result.json()["page_count"] == 2
     with Session(engine()) as db:
-        assert db.get(TemplateSource, old_id).payload == ORIGINAL
+        assert db.get(TemplateSource, old_id) is None
+        assert db.get(TemplateSource, result.json()["revision_id"]).payload == ORIGINAL
         assert db.get(WordDocument, "trial").payload == ORIGINAL
     assert api.get("/api/templates/trial/original").content == ORIGINAL
     assert api.get("/api/templates/trial/background").content.startswith(b"%PDF-")

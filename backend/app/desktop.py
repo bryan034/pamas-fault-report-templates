@@ -47,6 +47,8 @@ def copy_database(source: Path, destination: Path):
         with closing(sqlite3.connect(source)) as origin, closing(sqlite3.connect(temporary)) as copy:
             # SQLite's online backup includes committed WAL data and tolerates active readers.
             origin.backup(copy)
+            # The page-level copy keeps space freed by removed revisions and reports.
+            copy.execute("VACUUM")
             # The copied header keeps WAL mode; a single file must not need sidecars.
             copy.execute("PRAGMA journal_mode=DELETE").fetchone()
         with temporary.open("rb+") as stream:

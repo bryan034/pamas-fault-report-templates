@@ -3,10 +3,19 @@
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import select
-from sqlalchemy.orm import defer, load_only
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import aliased, defer, load_only
 
 from .template_database import Draft, DraftRevision, Template, TemplateRevision, TemplateSource
+
+_newer = aliased(TemplateRevision)
+# A revision is kept only while it is its template's latest or a report (including
+# one in Recently Deleted) is pinned to it; anything else is an unreachable copy.
+SUPERSEDED = select(TemplateRevision.id).where(
+    TemplateRevision.number < select(func.max(_newer.number))
+    .where(_newer.template_id == TemplateRevision.template_id).scalar_subquery(),
+    TemplateRevision.id.not_in(select(DraftRevision.revision_id)),
+)
 
 
 def latest_revision(db, template):
@@ -45,6 +54,9 @@ def snapshot(db, template, number):
         db.add(TemplateSource(revision_id=revision.id, filename=previous.filename,
                               format=previous.format, payload=previous.payload))
         db.flush()
+    replaced = SUPERSEDED.where(TemplateRevision.template_id == template.id)
+    db.execute(delete(TemplateSource).where(TemplateSource.revision_id.in_(replaced)))
+    db.execute(delete(TemplateRevision).where(TemplateRevision.id.in_(replaced)))
     return revision
 
 
@@ -76,7 +88,8 @@ def resolve(db, template, revision_id=None):
 
 
 def bootstrap(db):
-    """One-time, additive backfill; never replace existing draft bindings."""
+    """Backfill missing revisions and bindings, never replacing existing bindings,
+    then drop superseded copies left by earlier versions or purged reports."""
     missing_revisions = select(Template.id).where(
         ~select(TemplateRevision.id).where(TemplateRevision.template_id == Template.id).exists()
     )
@@ -100,4 +113,6 @@ def bootstrap(db):
             .where(Draft.template_id == template.id)
         ):
             for_draft(db, template, draft)
+    db.execute(delete(TemplateSource).where(TemplateSource.revision_id.in_(SUPERSEDED)))
+    db.execute(delete(TemplateRevision).where(TemplateRevision.id.in_(SUPERSEDED)))
     db.commit()
